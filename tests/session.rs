@@ -222,6 +222,23 @@ fn endless_execution_can_be_interrupted() {
     assert!(ok(&mut x64, "run 4").contains("Executed 4 instructions"));
 }
 
+/// Keystone reads the 16 as an address here, which is the branch itself. The line
+/// also holds the delay slot, so control never leaves it.
+#[test]
+fn mips_branch_to_itself_can_be_interrupted() {
+    for arch in ["mips32", "mips64"] {
+        let mut mips = session(arch);
+        ok(&mut mips, "beq $v0, $v0, 16");
+        assert_eq!(mips.start("beq $v0, $v0, 16"), Status::Busy);
+        assert_eq!(mips.poll(std::time::Duration::from_millis(5)), Status::Busy);
+        mips.cancel();
+        mips.take_output();
+        ok(&mut mips, "step");
+        assert_eq!(mips.engine.ip(), 0x400010);
+        assert!(ok(&mut mips, "run 5").contains("Executed 5 instructions"));
+    }
+}
+
 // ----- Every architecture can use its stack ----------------------------------
 
 #[test]
