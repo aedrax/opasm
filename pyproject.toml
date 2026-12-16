@@ -27,6 +27,11 @@ dev = [
     "mypy>=2.0",
 ]
 
+# Keystone has no Apple Silicon wheel, and its source needs CMake 3. With CMake 4
+# the build fails silently and installs a package without the native library.
+[tool.uv.extra-build-dependencies]
+keystone-engine = ["cmake<4"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

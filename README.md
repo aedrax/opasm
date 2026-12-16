@@ -19,6 +19,14 @@ pip install -e .
 opasm
 ```
 
+On Apple Silicon, Keystone has no prebuilt package, so the first install compiles it (about a minute, needs the Xcode command line tools). `uv sync` handles this. With pip, install Keystone with CMake 3 before the rest:
+
+```bash
+pip install "cmake<4" setuptools
+pip install --no-build-isolation keystone-engine
+pip install -e .
+```
+
 ## What it does
 
 You type assembly. It runs. You see what happened.
