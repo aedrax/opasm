@@ -235,11 +235,13 @@ class EngineManager:
     # Assembly
     # ------------------------------------------------------------------
 
-    def assemble(self, instruction: str) -> bytes:
+    def assemble(self, instruction: str, address: int) -> bytes:
         """Assemble a single instruction into machine code bytes.
 
         Parameters:
             instruction: Assembly instruction text (e.g., "mov eax, 1").
+            address: Where the code will run. Jumps and calls are encoded
+                relative to it.
 
         Returns:
             The assembled machine code as bytes.
@@ -248,7 +250,7 @@ class EngineManager:
             AssemblyError: If the instruction cannot be assembled.
         """
         try:
-            encoding, _count = self._ks.asm(instruction)
+            encoding, _count = self._ks.asm(instruction, address)
             if encoding is None:
                 raise AssemblyError(f"Failed to assemble instruction: {instruction}")
             return bytes(encoding)
@@ -270,11 +272,14 @@ class EngineManager:
             AssemblyError: If the instruction cannot be assembled.
             MemoryAccessError: If memory access fails during execution.
         """
-        machine_code = self.assemble(instruction)
-
         if direct:
+            machine_code = self.assemble(instruction, _DIRECT_EXEC_ADDR)
             self._execute_direct(instruction, machine_code)
         else:
+            current_ip = self._uc.reg_read(
+                self._arch_config.instruction_pointer_register
+            )
+            machine_code = self.assemble(instruction, current_ip)
             self._execute_from_memory(instruction, machine_code)
 
     # ------------------------------------------------------------------

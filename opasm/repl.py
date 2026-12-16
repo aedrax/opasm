@@ -564,7 +564,7 @@ class OpasmREPL:
             line = line.strip()
             if not line or line.startswith(";") or line.startswith("#"):
                 continue
-            machine_code = self._engine.assemble(line)
+            machine_code = self._engine.assemble(line, current_addr)
             self._engine.append_code_history(
                 {
                     "instruction": line,

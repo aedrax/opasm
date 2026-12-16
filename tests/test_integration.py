@@ -445,7 +445,7 @@ class TestErrorFormat:
     def test_assembly_error_message(self, x64_engine):
         """AssemblyError is raised for invalid instructions."""
         with pytest.raises(AssemblyError) as exc_info:
-            x64_engine.assemble("not_a_valid_instruction blah blah")
+            x64_engine.assemble("not_a_valid_instruction blah blah", 0x400000)
         # The error message should contain useful context
         assert (
             "not_a_valid_instruction" in str(exc_info.value).lower()

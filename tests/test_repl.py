@@ -70,3 +70,31 @@ def test_memory_contents_are_printed_literally(x64: Session) -> None:
         x64.engine.get_stack_snapshot()
     )
     assert "[/red]:x" in out.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Jumps are encoded for the address they run at
+# ---------------------------------------------------------------------------
+
+JUMPS = {
+    "x86": "jmp {}",
+    "x64": "jmp {}",
+    "arm": "b {}",
+    "arm64": "b {}",
+    "mips32": "j {}",
+    "mips64": "j {}",
+    "ppc32": "b {}",
+    "ppc64": "b {}",
+}
+
+
+@pytest.mark.parametrize("arch", sorted(ARCHITECTURES))
+def test_jump_target_is_encoded_from_its_own_address(arch: str) -> None:
+    session = Session(arch)
+    source = session.engine.arch_config.code_base + 0x20
+    target = session.engine.arch_config.code_base + 0x40
+
+    code = session.engine.assemble(JUMPS[arch].format(hex(target)), source)
+    session.engine.write_memory(source, code)
+
+    assert f"{target:x}" in session.engine.disassemble(source, 1)[0].operands
