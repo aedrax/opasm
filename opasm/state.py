@@ -17,7 +17,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, Set
 
-from opasm.architectures import ARCHITECTURES, ArchConfig, get_architecture
+from opasm.architectures import get_architecture, list_architectures
 from opasm.exceptions import FileOperationError
 
 STATE_SCHEMA_VERSION: int = 1
@@ -184,17 +184,25 @@ class StateManager:
         """
         # Read and parse JSON
         try:
-            with open(filepath, "r") as f:
+            with open(filepath, "r", encoding="utf-8") as f:
                 data = json.load(f)
-        except json.JSONDecodeError as exc:
+        except ValueError as exc:  # bad JSON or bad UTF-8
             raise FileOperationError(f"Invalid JSON: {exc}") from exc
         except OSError as exc:
             raise FileOperationError(
                 f"Cannot read state file '{filepath}': {exc}"
             ) from exc
 
-        # Validate structure
+        # Check everything before touching the engine, so a bad file cannot
+        # wipe the current session
         self.validate_state_file(data)
+        try:
+            memory = {
+                name: (int(info["base"]), bytes.fromhex(info["data"]))
+                for name, info in data["memory_regions"].items()
+            }
+        except (KeyError, TypeError, ValueError) as exc:
+            raise FileOperationError(f"Invalid memory region: {exc!r}") from exc
 
         # Switch architecture if needed
         arch_name = data["architecture"]
@@ -202,22 +210,18 @@ class StateManager:
             arch_config = get_architecture(arch_name)
             self._engine.switch_architecture(arch_config)
 
+        # Restore memory
+        regions = self._engine.get_memory_regions()
+        for name, (base, contents) in memory.items():
+            if name in regions:
+                self._engine.write_memory(base, contents)
+
         # Restore registers
         for reg_name, value in data["registers"].items():
             try:
                 self._engine.write_register(reg_name, value)
             except (KeyError, Exception):
                 pass
-
-        # Restore memory
-        for name, mem_info in data["memory_regions"].items():
-            regions = self._engine.get_memory_regions()
-            if name in regions:
-                try:
-                    mem_data = bytes.fromhex(mem_info["data"])
-                    self._engine.write_memory(mem_info["base"], mem_data)
-                except Exception:
-                    pass
 
         # Restore breakpoints
         # Clear existing breakpoints first
@@ -233,19 +237,21 @@ class StateManager:
         # Restore code history via public setter
         self._engine.code_history = list(data.get("code_history", []))
 
-    def validate_state_file(self, data: Dict[str, Any]) -> None:
-        """Validate a state file dictionary for required keys and version.
+    def validate_state_file(self, data: Any) -> None:
+        """Validate the structure of a parsed state file.
 
-        Checks that all required top-level keys are present and that the
-        schema version is supported.
+        Checks that all required top-level keys are present with the right
+        type, and that the schema version and architecture are supported.
 
         Parameters:
-            data: The parsed state file dictionary to validate.
+            data: The parsed state file to validate.
 
         Raises:
-            FileOperationError: If required keys are missing or the schema
-                version is unsupported.
+            FileOperationError: If any of these checks fail.
         """
+        if not isinstance(data, dict):
+            raise FileOperationError("State file must contain a JSON object")
+
         # Check required keys
         missing = REQUIRED_KEYS - set(data.keys())
         if missing:
@@ -259,3 +265,16 @@ class StateManager:
             raise FileOperationError(
                 f"Unsupported schema version: {version} (supported: {STATE_SCHEMA_VERSION})"
             )
+
+        # Check architecture and value types
+        if data["architecture"] not in list_architectures():
+            raise FileOperationError(f"Unknown architecture: {data['architecture']}")
+        for key, expected in (
+            ("registers", dict),
+            ("memory_regions", dict),
+            ("code_history", list),
+            ("breakpoints", list),
+        ):
+            if not isinstance(data[key], expected):
+                kind = "object" if expected is dict else "array"
+                raise FileOperationError(f"'{key}' must be a JSON {kind}")

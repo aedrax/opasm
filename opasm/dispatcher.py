@@ -181,27 +181,21 @@ class CommandDispatcher:
             primary_name = self._alias_map[first_token]
             entry = self._commands[primary_name]
 
-        if entry is not None:
-            try:
-                result = entry.handler(self._context, remaining_tokens)
-                # If handler explicitly returns False, signal REPL exit
-                if result is False:
-                    return False
-            except EngineInitError:
-                # Unrecoverable - re-raise to REPL level
-                raise
-            except OpasmError as exc:
-                # Recoverable - display error and continue
-                self._context.display.print_error(str(exc))
-            return True
-
-        # No command match - delegate to assembly handler
         try:
+            if entry is not None:
+                # If handler explicitly returns False, signal REPL exit
+                return entry.handler(self._context, remaining_tokens) is not False
+            # No command match - delegate to assembly handler
             self._assembly_handler(user_input)
         except EngineInitError:
+            # Unrecoverable - re-raise to REPL level
             raise
         except OpasmError as exc:
+            # Recoverable - display error and continue
             self._context.display.print_error(str(exc))
+        except Exception as exc:
+            # A bug or odd input must not cost the user their session
+            self._context.display.print_error(f"{type(exc).__name__}: {exc}")
 
         return True
 

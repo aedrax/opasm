@@ -451,7 +451,10 @@ class OpasmREPL:
             return
         reg_name = args[0]
         value = self._parse_value(args[1])
-        self._engine.write_register(reg_name, value)
+        try:
+            self._engine.write_register(reg_name, value)
+        except KeyError as exc:
+            raise OpasmError(exc.args[0]) from exc
         self._display.print_info(f"Set {reg_name.upper()} = 0x{value:x}")
 
     def _cmd_set_mem(self, context: CommandContext, args: List[str]) -> None:

@@ -1,5 +1,6 @@
 """End-to-end tests that type commands into a real OpasmREPL."""
 
+import json
 from io import StringIO
 from pathlib import Path
 from typing import Any
@@ -281,3 +282,60 @@ def test_ppc64_runs_64_bit_instructions() -> None:
     assert session.reg("r4") == session.reg("r6") == 5 << 32
     assert session.reg("r5") == 25 << 32
     assert session.reg("r7") == 0x10000014
+
+
+# ---------------------------------------------------------------------------
+# Mistakes are reported, not fatal
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        ("set_reg nope 1", "error: Unknown register 'nope'"),
+        ("set_mem $rsp -1", "error: "),
+        ("set_mem $rsp 0x1122334455667788", "error: "),
+        ("memory $rsp -1", "error: "),
+        ("disasm $rsp -1", "error: "),
+    ],
+)
+def test_bad_input_prints_an_error(x64: Session, line: str, expected: str) -> None:
+    assert expected in x64.type(line)
+    assert "error" not in x64.type("nop")
+
+
+GOOD_STATE: dict[str, Any] = {
+    "version": 1,
+    "architecture": "arm",
+    "registers": {},
+    "memory_regions": {},
+    "code_history": [],
+    "breakpoints": [],
+}
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"[]",
+        b"\xff\xfe\x00",
+        json.dumps({**GOOD_STATE, "architecture": "z80"}).encode(),
+        json.dumps({**GOOD_STATE, "architecture": ["arm"]}).encode(),
+        json.dumps({**GOOD_STATE, "registers": []}).encode(),
+        json.dumps({**GOOD_STATE, "memory_regions": []}).encode(),
+        json.dumps({**GOOD_STATE, "memory_regions": {"code": {}}}).encode(),
+        json.dumps({**GOOD_STATE, "breakpoints": {}}).encode(),
+        json.dumps({**GOOD_STATE, "code_history": 3}).encode(),
+    ],
+)
+def test_bad_state_file_leaves_the_session_alone(
+    x64: Session, tmp_path: Path, content: bytes
+) -> None:
+    path = tmp_path / "state.json"
+    path.write_bytes(content)
+    x64.type("mov rax, 5")
+
+    assert "error: " in x64.type(f"load {path}")
+
+    assert x64.engine.current_arch_name == "x64"
+    assert x64.reg("rax") == 5
