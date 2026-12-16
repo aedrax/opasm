@@ -323,6 +323,10 @@ GOOD_STATE: dict[str, Any] = {
         json.dumps({**GOOD_STATE, "memory_regions": {"code": {}}}).encode(),
         json.dumps({**GOOD_STATE, "breakpoints": {}}).encode(),
         json.dumps({**GOOD_STATE, "code_history": 3}).encode(),
+        json.dumps({**GOOD_STATE, "float_registers": []}).encode(),
+        json.dumps({**GOOD_STATE, "float_registers": {"d0": "1"}}).encode(),
+        json.dumps({**GOOD_STATE, "float_registers": {"d0": -1}}).encode(),
+        json.dumps({**GOOD_STATE, "float_registers": {"d0": 1 << 128}}).encode(),
     ],
 )
 def test_bad_state_file_leaves_the_session_alone(
@@ -936,3 +940,114 @@ def test_x87_and_sse_start_like_after_fninit(arch: str) -> None:
     session.type(f"stmxcsr dword ptr [{pointer}+4]")
     data = session.engine.read_memory(stack, 8)
     assert struct.unpack("<H2xI", data) == (0x37F, 0x1F80)
+
+
+# ---------------------------------------------------------------------------
+# save and load keep the floating-point state
+# ---------------------------------------------------------------------------
+
+# Each program divides 1 by the 3.0 on the stack and stores the result after it
+DIVISIONS = {
+    "x86": ["fld1", "fdiv qword ptr [esp]", "fstp qword ptr [esp+8]"],
+    "x64": ["fld1", "fdiv qword ptr [rsp]", "fstp qword ptr [rsp+8]"],
+    "arm": [
+        "vldr d1, [sp]",
+        "vdiv.f64 d2, d1, d1",
+        "vdiv.f64 d2, d2, d1",
+        "vstr d2, [sp, #8]",
+    ],
+    "arm64": [
+        "ldr d1, [sp]",
+        "fdiv d2, d1, d1",
+        "fdiv d2, d2, d1",
+        "str d2, [sp, #8]",
+    ],
+    "mips": [
+        "ldc1 $f2, 0($sp)",
+        "div.d $f4, $f2, $f2",
+        "div.d $f4, $f4, $f2",
+        "sdc1 $f4, 8($sp)",
+    ],
+    "ppc": ["lfd 1, 0(1)", "fdiv 2, 1, 1", "fdiv 2, 2, 1", "stfd 2, 8(1)"],
+}
+ROUND_UP = {
+    "x86": {"fpcw": 0xB7F},
+    "x64": {"fpcw": 0xB7F},
+    "arm": {"fpscr": 1 << 22},
+    "arm64": {"fpcr": 1 << 22},
+    "mips": {"fcsr": 2},
+    "ppc": {"fpscr": 2},
+}
+
+
+def save_reset_load(session: Session, path: Path) -> None:
+    for line in (f"save {path}", "reset", f"load {path}"):
+        assert "error" not in session.type(line)
+
+
+@pytest.mark.parametrize("arch", sorted(ARCHITECTURES))
+def test_load_restores_every_float_register(arch: str, tmp_path: Path) -> None:
+    session = Session(arch)
+    size = session.engine.arch_config.float_register_size
+    for i, reg_id in enumerate(session.engine.arch_config.float_registers.values()):
+        session.engine._uc.reg_write(
+            reg_id, int.from_bytes(bytes(range(i + 1, i + 1 + size)), "little")
+        )
+    before = fregs(session)
+    save_reset_load(session, tmp_path / "state.json")
+    assert fregs(session) == before
+    assert len({cells[0] for cells in before.values()} - {"empty"}) >= 8
+
+
+@pytest.mark.parametrize("round_up", [False, True])
+@pytest.mark.parametrize("arch", sorted(ARCHITECTURES))
+def test_load_restores_precision_and_rounding(
+    arch: str, round_up: bool, tmp_path: Path
+) -> None:
+    session = Session(arch)
+    config = session.engine.arch_config
+    family = re.sub(r"^(mips|ppc)\d+", r"\1", arch)
+    if round_up:
+        session.engine.write_float_state(ROUND_UP[family])
+    stack = config.stack_base + _STACK_OFFSET
+    layout = "<d" if config.is_little_endian else ">d"
+    session.engine.write_memory(stack, struct.pack(layout, 3.0))
+
+    save_reset_load(session, tmp_path / "state.json")
+    for line in DIVISIONS[family]:
+        assert "error" not in session.type(line)
+    (result,) = struct.unpack(layout, session.engine.read_memory(stack + 8, 8))
+    assert result == (0.33333333333333337 if round_up else 1 / 3)
+
+
+@pytest.mark.parametrize("arch", ["x86", "x64"])
+def test_load_restores_the_x87_stack(arch: str, tmp_path: Path) -> None:
+    session = Session(arch)
+    for line in ("fldpi", "fld1", "fchs"):
+        session.type(line)
+    before = fregs(session)
+    save_reset_load(session, tmp_path / "state.json")
+    assert fregs(session) == before
+
+    session.type("faddp")
+    rows = fregs(session)
+    assert rows["ST0"][1] == "2.141592653589793"
+    assert rows["ST1"][0] == "empty"
+
+
+def test_load_restores_floats_for_another_architecture(tmp_path: Path) -> None:
+    arm = Session("arm")
+    arm.type("vmov.f64 d3, #1.5")
+    arm.type(f"save {tmp_path / 'state.json'}")
+    x64 = Session()
+    x64.type(f"load {tmp_path / 'state.json'}")
+    assert fregs(x64) == fregs(arm)
+
+
+def test_state_file_without_float_registers_still_loads(
+    x64: Session, tmp_path: Path
+) -> None:
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({**GOOD_STATE, "registers": {"r1": 7}}))
+    assert "error" not in x64.type(f"load {path}")
+    assert x64.reg("r1") == 7

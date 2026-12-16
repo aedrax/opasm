@@ -99,7 +99,7 @@ Switch at runtime with `arch arm64`, etc.
 
 ## State files
 
-`save` and `load` persist everything like registers, memory, code history, breakpoints
+`save` and `load` persist everything like registers, floating-point and vector registers (except the PPC vector ones), memory, code history, breakpoints
 
 ## Development
 

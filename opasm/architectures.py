@@ -63,6 +63,8 @@ from unicorn import (
     UC_MODE_PPC64,
 )
 from unicorn.arm64_const import (
+    UC_ARM64_REG_FPCR,
+    UC_ARM64_REG_FPSR,
     UC_ARM64_REG_NZCV,
     UC_ARM64_REG_PC,
     UC_ARM64_REG_SP,
@@ -102,6 +104,7 @@ from unicorn.arm_const import (
     UC_ARM_REG_C1_C0_2,
     UC_ARM_REG_CPSR,
     UC_ARM_REG_FPEXC,
+    UC_ARM_REG_FPSCR,
     UC_ARM_REG_LR,
     UC_ARM_REG_PC,
     UC_ARM_REG_R0,
@@ -126,6 +129,7 @@ from unicorn.mips_const import (
     UC_MIPS_REG_A3,
     UC_MIPS_REG_AT,
     UC_MIPS_REG_CP0_STATUS,
+    UC_MIPS_REG_FCSR,
     UC_MIPS_REG_FP,
     UC_MIPS_REG_GP,
     UC_MIPS_REG_K0,
@@ -222,6 +226,7 @@ from unicorn.ppc_const import (
     UC_PPC_REG_FPR29,
     UC_PPC_REG_FPR30,
     UC_PPC_REG_FPR31,
+    UC_PPC_REG_FPSCR,
     UC_PPC_REG_LR,
     UC_PPC_REG_MSR,
     UC_PPC_REG_PC,
@@ -251,6 +256,7 @@ from unicorn.x86_const import (
     UC_X86_REG_ESI,
     UC_X86_REG_ESP,
     UC_X86_REG_FPCW,
+    UC_X86_REG_FPSW,
     UC_X86_REG_FPTAG,
     UC_X86_REG_MXCSR,
     UC_X86_REG_R8,
@@ -301,6 +307,8 @@ class ArchConfig:
         float_registers: Mapping of floating-point and vector register names to
             engine constants. The x87 stack of x86 and x64 is not included.
         float_register_size: Bytes in each of those registers.
+        float_state: The rest of the floating-point state, such as the rounding
+            mode, by name. On x86 and x64 this includes the x87 registers.
     """
 
     name: str
@@ -322,6 +330,7 @@ class ArchConfig:
     startup_bits: Dict[int, int] = field(default_factory=dict)
     float_registers: Dict[str, int] = field(default_factory=dict)
     float_register_size: int = 8
+    float_state: Dict[str, int] = field(default_factory=dict)
 
     @cached_property
     def register_ids(self) -> Dict[str, int]:
@@ -467,6 +476,14 @@ def _numbered(constants: Any, prefix: str, name: str, count: int) -> Dict[str, i
     return {f"{name}{i}": getattr(constants, f"{prefix}{i}") for i in range(count)}
 
 
+_X86_FLOAT_STATE: Dict[str, int] = {
+    **_numbered(x86_const, "UC_X86_REG_FP", "fp", 8),
+    "fpcw": UC_X86_REG_FPCW,
+    "fpsw": UC_X86_REG_FPSW,
+    "fptag": UC_X86_REG_FPTAG,
+    "mxcsr": UC_X86_REG_MXCSR,
+}
+
 # What programs expect, as set by FNINIT: full precision and an empty x87 stack.
 # Unicorn starts with zeros, which mean low precision as soon as they are loaded.
 _X86_STARTUP_BITS: Dict[int, int] = {
@@ -519,6 +536,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         float_registers=_numbered(x86_const, "UC_X86_REG_XMM", "xmm", 8),
         float_register_size=16,
         startup_bits=_X86_STARTUP_BITS,
+        float_state=_X86_FLOAT_STATE,
     ),
     "x64": ArchConfig(
         name="x64",
@@ -562,6 +580,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         float_registers=_numbered(x86_const, "UC_X86_REG_XMM", "xmm", 16),
         float_register_size=16,
         startup_bits=_X86_STARTUP_BITS,
+        float_state=_X86_FLOAT_STATE,
     ),
     "arm": ArchConfig(
         name="arm",
@@ -602,6 +621,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
             UC_ARM_REG_FPEXC: 1 << 30,  # Switch it on
         },
         float_registers=_numbered(arm_const, "UC_ARM_REG_D", "d", 32),
+        float_state={"fpscr": UC_ARM_REG_FPSCR},
     ),
     "arm64": ArchConfig(
         name="arm64",
@@ -656,6 +676,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         word_size=8,
         float_registers=_numbered(arm64_const, "UC_ARM64_REG_V", "v", 32),
         float_register_size=16,
+        float_state={"fpcr": UC_ARM64_REG_FPCR, "fpsr": UC_ARM64_REG_FPSR},
     ),
     "mips32": ArchConfig(
         name="mips32",
@@ -676,6 +697,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         flat_memory=True,
         float_registers=_numbered(mips_const, "UC_MIPS_REG_F", "f", 32),
         float_register_size=4,
+        float_state={"fcsr": UC_MIPS_REG_FCSR},
     ),
     "mips64": ArchConfig(
         name="mips64",
@@ -697,6 +719,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         # 64-bit mode, so odd-numbered registers can hold doubles too
         startup_bits={UC_MIPS_REG_CP0_STATUS: 1 << 26},
         float_registers=_numbered(mips_const, "UC_MIPS_REG_F", "f", 32),
+        float_state={"fcsr": UC_MIPS_REG_FCSR},
     ),
     "ppc32": ArchConfig(
         name="ppc32",
@@ -716,6 +739,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         word_size=4,
         startup_bits=_PPC_STARTUP_BITS,
         float_registers=_numbered(ppc_const, "UC_PPC_REG_FPR", "fpr", 32),
+        float_state={"fpscr": UC_PPC_REG_FPSCR},
     ),
     "ppc64": ArchConfig(
         name="ppc64",
@@ -736,6 +760,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         flat_memory=True,
         startup_bits=_PPC_STARTUP_BITS,
         float_registers=_numbered(ppc_const, "UC_PPC_REG_FPR", "fpr", 32),
+        float_state={"fpscr": UC_PPC_REG_FPSCR},
     ),
 }
 """Dict mapping architecture name strings to their ArchConfig instances."""

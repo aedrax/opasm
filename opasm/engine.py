@@ -569,6 +569,37 @@ class EngineManager:
             )
         return result
 
+    def read_float_state(self) -> Dict[str, int]:
+        """Read all floating-point state that read_register does not cover.
+
+        Returns:
+            Mapping of name to raw bits, to give back to write_float_state.
+        """
+        state: Dict[str, int] = {}
+        for name, reg_id in self._float_state_ids().items():
+            value = self._uc.reg_read(reg_id)
+            if isinstance(value, tuple):  # x87 registers
+                mantissa, exponent = value
+                value = exponent << 64 | mantissa
+            state[name] = value
+        return state
+
+    def write_float_state(self, state: Dict[str, int]) -> None:
+        """Restore what read_float_state returned. Unknown names are ignored."""
+        for name, reg_id in self._float_state_ids().items():
+            if name in state:
+                value = state[name]
+                if isinstance(self._uc.reg_read(reg_id), tuple):  # x87 registers
+                    self._uc.reg_write(reg_id, (value & (1 << 64) - 1, value >> 64))
+                else:
+                    self._uc.reg_write(reg_id, value)
+
+    def _float_state_ids(self) -> Dict[str, int]:
+        """Map the names used by read_float_state to engine constants."""
+        config = self._arch_config
+        ids = {**config.float_registers, **config.float_state}
+        return {name: ids[name] for name in ids if name not in config.registers}
+
     def _get_x87_stack(self) -> List[FloatRegister]:
         """Read ST0 to ST7, which are 80-bit numbers.
 

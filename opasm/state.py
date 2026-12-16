@@ -85,8 +85,8 @@ class StateManager:
         """Capture the current engine state as a dictionary.
 
         Returns a dict containing the schema version, architecture name,
-        all register values, memory region contents (hex-encoded), code
-        history, and breakpoints.
+        all register values, the floating-point state, memory region
+        contents (hex-encoded), code history, and breakpoints.
 
         Returns:
             A dictionary representing the full engine state.
@@ -106,6 +106,8 @@ class StateManager:
                 state["registers"][reg_name] = self._engine.read_register(reg_name)
             except (KeyError, Exception):
                 pass
+
+        state["float_registers"] = self._engine.read_float_state()
 
         # Capture memory region contents, without the zeros at either end
         for name, (base, size) in self._engine.get_memory_regions().items():
@@ -202,6 +204,9 @@ class StateManager:
             except (KeyError, Exception):
                 pass
 
+        # Files from older versions do not have this
+        self._engine.write_float_state(data.get("float_registers", {}))
+
         # Restore breakpoints
         # Clear existing breakpoints first
         for bp in list(self._engine.breakpoints):
@@ -253,7 +258,11 @@ class StateManager:
             ("memory_regions", dict),
             ("code_history", list),
             ("breakpoints", list),
+            ("float_registers", dict),  # optional
         ):
-            if not isinstance(data[key], expected):
+            if not isinstance(data.get(key, expected()), expected):
                 kind = "object" if expected is dict else "array"
                 raise FileOperationError(f"'{key}' must be a JSON {kind}")
+        for name, value in data.get("float_registers", {}).items():
+            if not isinstance(value, int) or not 0 <= value < 1 << 128:
+                raise FileOperationError(f"Invalid value for '{name}': {value!r}")
