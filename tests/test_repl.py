@@ -420,3 +420,63 @@ def test_mips_state_file_keeps_every_register(tmp_path: Path) -> None:
     session.type("arch x64")
     session.type(f"load {tmp_path}/state.json")
     assert session.engine.get_register_snapshot().registers == before
+
+
+# ---------------------------------------------------------------------------
+# Assembly files
+# ---------------------------------------------------------------------------
+
+
+def test_load_asm_supports_labels_and_comments(x64: Session, tmp_path: Path) -> None:
+    source = tmp_path / "loop.asm"
+    source.write_text(
+        "; counts to three\n"
+        "mov rcx, 3 ; don't panic\n"
+        "again:\n"
+        "  inc rax\n"
+        "  dec rcx\n"
+        "  jnz again\n"
+        "mov bl, ';'\n"
+    )
+    assert "error" not in x64.type(f"load_asm {source}")
+    x64.type("run 11")
+    assert (x64.reg("rax"), x64.reg("rcx"), x64.reg("rbx")) == (3, 0, ord(";"))
+
+
+def test_load_asm_at_an_address(x64: Session, tmp_path: Path) -> None:
+    source = tmp_path / "jump.asm"
+    source.write_text("jmp 0x400200\n")
+    x64.type(f"load_asm {source} 0x400100")
+    x64.type("step")
+    assert x64.reg("rip") == 0x400200
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("mov rax, 1\n\nbadinsn foo\njnz later\n", "Line 3: 'badinsn foo'"),
+        ("mov rax, 1\njmp nowhere\n", "Cannot find a symbol"),
+    ],
+)
+def test_failed_load_asm_changes_nothing(
+    x64: Session, tmp_path: Path, text: str, expected: str
+) -> None:
+    source = tmp_path / "bad.asm"
+    source.write_text(text)
+    assert expected in x64.type(f"load_asm {source}")
+    assert x64.engine.code_history == []
+    assert x64.engine.read_memory(0x400000, 8) == bytes(8)
+
+
+def test_dumped_assembly_can_be_loaded_again(x64: Session, tmp_path: Path) -> None:
+    source = tmp_path / "source.asm"
+    source.write_text("mov rcx, 2\nagain: dec rcx\njnz again\n")
+    x64.type(f"load_asm {source}")
+    x64.type("run 5")
+    x64.type("mov rax, 1; mov rbx, 2")
+    code = x64.engine.read_memory(0x400000, 64)
+
+    x64.type(f"dump_asm {tmp_path}/dump.asm")
+    x64.type("reset")
+    assert "error" not in x64.type(f"load_asm {tmp_path}/dump.asm")
+    assert x64.engine.read_memory(0x400000, 64) == code

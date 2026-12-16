@@ -17,7 +17,13 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
 from capstone import CS_MODE_BIG_ENDIAN, CS_MODE_LITTLE_ENDIAN, Cs, CsInsn
-from keystone import KS_MODE_BIG_ENDIAN, KS_MODE_LITTLE_ENDIAN, Ks, KsError
+from keystone import (
+    KS_ERR_ASM_SYMBOL_MISSING,
+    KS_MODE_BIG_ENDIAN,
+    KS_MODE_LITTLE_ENDIAN,
+    Ks,
+    KsError,
+)
 from unicorn import (
     UC_MODE_BIG_ENDIAN,
     UC_MODE_LITTLE_ENDIAN,
@@ -118,6 +124,15 @@ _DIRECT_EXEC_SIZE = 0x1000  # 4 KB for direct execution buffer
 
 # x86 string instructions that repeat, as Capstone prints them ("rep stosb").
 _REP_STRING = re.compile(r"rep\w* (movs|stos|lods|cmps|scas|ins|outs)")
+
+
+# Text up to the first ";" that is not inside quotes.
+_STATEMENT = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^;])+""")
+
+
+def split_statements(line: str) -> List[str]:
+    """Split a typed line into statements at each ";" outside quotes."""
+    return [part.strip() for part in _STATEMENT.findall(line) if part.strip()]
 
 
 # ---------------------------------------------------------------------------
@@ -275,6 +290,68 @@ class EngineManager:
             return bytes(encoding)
         except KsError as exc:
             raise AssemblyError(f"Assembly failed for '{instruction}': {exc}") from exc
+
+    def load_source(self, source: str, address: int) -> Tuple[int, int]:
+        """Assemble a whole source file into memory and point the IP at it.
+
+        Lines may use labels, and ";" starts a comment. Nothing changes if the
+        file does not assemble.
+
+        Parameters:
+            source: The text of the file.
+            address: Where to load the code.
+
+        Returns:
+            Tuple of (source lines loaded, bytes written). Both are 0 if the
+            file holds no code.
+
+        Raises:
+            AssemblyError: If the source cannot be assembled.
+            MemoryAccessError: If the code does not fit in mapped memory.
+        """
+        lines: List[Tuple[int, str]] = []
+        for number, line in enumerate(source.splitlines(), 1):
+            match = _STATEMENT.match(line)
+            text = match.group().strip() if match else ""
+            if text and not text.startswith("#"):
+                lines.append((number, text))
+        if not lines:
+            return (0, 0)
+
+        program = "\n".join(text for _, text in lines)
+        try:
+            encoding, _count = self._ks.asm(program, address)
+        except KsError as exc:
+            raise self._explain_source_error(exc, lines, address) from exc
+        if not encoding:
+            return (0, 0)
+        machine_code = bytes(encoding)
+
+        self.write_memory(address, machine_code)
+        self.instruction_pointer = address
+        self._code_history.append(
+            {
+                "instruction": program,
+                "address": address,
+                "machine_code": machine_code.hex(),
+                "direct_execution": False,
+            }
+        )
+        return (len(lines), len(machine_code))
+
+    def _explain_source_error(
+        self, error: KsError, lines: List[Tuple[int, str]], address: int
+    ) -> AssemblyError:
+        """Find the line that broke a source file, which Keystone does not report."""
+        for number, text in lines:
+            try:
+                self._ks.asm(text, address)
+            except KsError as exc:
+                # A label defined on another line is missing here, so it proves
+                # nothing unless the whole file had the same problem.
+                if exc.errno != KS_ERR_ASM_SYMBOL_MISSING:
+                    return AssemblyError(f"Line {number}: '{text}': {exc}")
+        return AssemblyError(f"Assembly failed: {error}")
 
     def assemble_and_execute(self, instruction: str, direct: bool = False) -> None:
         """Assemble an instruction and execute it.

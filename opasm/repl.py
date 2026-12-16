@@ -24,7 +24,7 @@ from opasm.architectures import ARCHITECTURES, get_architecture, list_architectu
 from opasm.calculator import Calculator, CalculationError
 from opasm.dispatcher import CommandContext, CommandDispatcher
 from opasm.display import DisplayRenderer
-from opasm.engine import EngineManager
+from opasm.engine import EngineManager, split_statements
 from opasm.exceptions import (
     AssemblyError,
     EngineInitError,
@@ -556,44 +556,15 @@ class OpasmREPL:
 
         try:
             with open(filename, "r", encoding="utf-8") as f:
-                lines = f.readlines()
+                source = f.read()
         except OSError as exc:
             raise FileOperationError(f"Cannot read file '{filename}': {exc}") from exc
 
-        total_code = b""
-        instruction_count = 0
-        current_addr = address
-
         self._display.print_info(f"Loading assembly file: {filename}")
-
-        for line_num, line in enumerate(lines, 1):
-            line = line.strip()
-            if not line or line.startswith(";") or line.startswith("#"):
-                continue
-            machine_code = self._engine.assemble(line, current_addr)
-            self._engine.append_code_history(
-                {
-                    "instruction": line,
-                    "address": current_addr,
-                    "machine_code": machine_code.hex(),
-                    "direct_execution": False,
-                }
-            )
-            total_code += machine_code
-            instruction_count += 1
-            current_addr += len(machine_code)
-
-        if total_code:
-            self._engine.write_memory(address, total_code)
-            # Set IP to start of loaded code
-            ip_name = next(
-                name
-                for name, reg_id in self._engine.arch_config.registers.items()
-                if reg_id == self._engine.arch_config.instruction_pointer_register
-            )
-            self._engine.write_register(ip_name, address)
+        line_count, size = self._engine.load_source(source, address)
+        if size:
             self._display.print_info(
-                f"Loaded {instruction_count} instructions ({len(total_code)} bytes) at 0x{address:x}"
+                f"Loaded {line_count} lines ({size} bytes) at 0x{address:x}"
             )
             self._display.print_info(f"Set instruction pointer to 0x{address:x}")
         else:
@@ -647,7 +618,9 @@ class OpasmREPL:
                 for entry in self._engine.code_history:
                     f.write(f"; Address: 0x{entry['address']:x}\n")
                     f.write(f"; Machine Code: {entry['machine_code']}\n")
-                    f.write(f"{entry['instruction']}\n\n")
+                    # load_asm reads ";" as a comment, so use separate lines
+                    statements = split_statements(str(entry["instruction"]))
+                    f.write("\n".join(statements) + "\n\n")
         except OSError as exc:
             raise FileOperationError(f"Cannot write file '{filename}': {exc}") from exc
 

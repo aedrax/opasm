@@ -71,6 +71,8 @@ reset                   wipe state
 quit / exit             done
 ```
 
+In files read by `load_asm`, `;` starts a comment and labels can be used as jump targets.
+
 Register dereferencing works anywhere you'd put an address: `memory $rsp`, `bp $rax`, etc.
 
 ## Direct execution mode
