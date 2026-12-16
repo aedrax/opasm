@@ -19,8 +19,10 @@ from typing import Dict, List, Optional, Set, Tuple
 from rich import box
 from rich.columns import Columns
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from opasm.engine import CodeSnapshot, DisasmEntry, RegisterSnapshot, StackSnapshot
 
@@ -93,7 +95,7 @@ class DisplayRenderer:
 
         for entry in entries:
             aliases_str = ", ".join(entry.aliases) if entry.aliases else ""
-            table.add_row(entry.name, aliases_str, entry.usage)
+            table.add_row(entry.name, aliases_str, escape(entry.usage))
 
         self._console.print(table)
 
@@ -245,11 +247,11 @@ class DisplayRenderer:
                     if addr in snapshot.changed_addresses:
                         addr_display = f"[bold]0x{addr:08x}[/bold]"
                         hex_val_display = f"[bold]{hex_val}[/bold]"
-                        ascii_display = f"[bold]{ascii_str}[/bold]"
+                        ascii_display = Text(ascii_str, style="bold")
                     else:
                         addr_display = f"0x{addr:08x}"
                         hex_val_display = hex_val
-                        ascii_display = ascii_str
+                        ascii_display = Text(ascii_str)
 
                     marker = "<-- SP" if i == 0 else ""
                     table.add_row(addr_display, hex_val_display, ascii_display, marker)
@@ -286,7 +288,7 @@ class DisplayRenderer:
         for entry in snapshot.instructions:
             addr_str = f"0x{entry.address:08x}:"
             bytes_str = " ".join(f"{b:02x}" for b in entry.raw_bytes)
-            insn_str = f"{entry.mnemonic} {entry.operands}"
+            insn_str = escape(f"{entry.mnemonic} {entry.operands}")
 
             if entry.address == snapshot.current_ip:
                 if compact:
@@ -334,7 +336,7 @@ class DisplayRenderer:
             chunk = data[i : i + 16]
             hex_str = " ".join(f"{b:02x}" for b in chunk)
             ascii_str = "".join(chr(b) if 32 <= b <= 126 else "." for b in chunk)
-            table.add_row(f"0x{addr:08x}:", hex_str, f"|{ascii_str}|")
+            table.add_row(f"0x{addr:08x}:", hex_str, Text(f"|{ascii_str}|"))
 
         self._console.print(table)
 
@@ -386,7 +388,7 @@ class DisplayRenderer:
             expression: The original expression string.
             word_size: Architecture word size in bytes (4 or 8).
         """
-        table = Table(title=f"Calculator: {expression}", box=box.ROUNDED)
+        table = Table(title=f"Calculator: {escape(expression)}", box=box.ROUNDED)
         table.add_column("Format", style="cyan", min_width=12)
         table.add_column("Value", style="yellow", min_width=20)
         table.add_column("Format", style="cyan", min_width=12)
@@ -491,7 +493,7 @@ class DisplayRenderer:
         Args:
             message: The message text to display.
         """
-        self._console.print(f"[green]{message}[/green]")
+        self._console.print(f"[green]{escape(message)}[/green]")
 
     def print_error(self, message: str) -> None:
         """Print error message in red with 'error: ' prefix.
@@ -499,7 +501,7 @@ class DisplayRenderer:
         Args:
             message: The error description to display.
         """
-        self._console.print(f"[red]error: {message}[/red]")
+        self._console.print(f"[red]error: {escape(message)}[/red]")
 
     def print_warning(self, message: str) -> None:
         """Print warning message in yellow.
@@ -507,7 +509,7 @@ class DisplayRenderer:
         Args:
             message: The warning text to display.
         """
-        self._console.print(f"[yellow]warning: {message}[/yellow]")
+        self._console.print(f"[yellow]warning: {escape(message)}[/yellow]")
 
     # ------------------------------------------------------------------
     # Private helpers
