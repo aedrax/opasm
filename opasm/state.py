@@ -1,23 +1,24 @@
-"""State capture, comparison, serialization, and deserialization for Opasm.
+"""State capture, change detection, and serialization for Opasm.
 
-Provides the StateManager class for capturing CPU/memory state snapshots,
-comparing states to identify changes, and serializing/deserializing state
-to/from JSON files with schema validation.
+Provides the Snapshot class for finding what an instruction changed, and the
+StateManager class for serializing/deserializing state to/from JSON files with
+schema validation.
 
 Public constants:
     STATE_SCHEMA_VERSION - Current schema version for state files.
     REQUIRED_KEYS - Set of required top-level keys in a state file.
 
 Public classes:
-    StateChanges - Dataclass holding differences between two captured states.
-    StateManager - Captures, compares, serializes, and deserializes CPU/memory state.
+    Snapshot - Registers and stack at one moment, for finding what changed.
+    StateManager - Captures, serializes, and deserializes CPU/memory state.
 """
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, Set
 
 from opasm.architectures import get_architecture, list_architectures
+from opasm.engine import EngineManager, StackSnapshot
 from opasm.exceptions import FileOperationError
 
 STATE_SCHEMA_VERSION: int = 1
@@ -35,30 +36,49 @@ REQUIRED_KEYS: Set[str] = {
 
 
 @dataclass
-class StateChanges:
-    """Differences between two captured states.
+class Snapshot:
+    """The registers and stack at one moment, for finding what changed.
 
     Attributes:
-        changed_registers: Set of register names whose values differ.
-        changed_stack_addresses: Set of stack memory addresses whose values differ.
+        registers: Mapping of register name to value.
+        stack_base: Address of the first byte of the stack region.
+        stack: Contents of the whole stack region.
     """
 
-    changed_registers: Set[str] = field(default_factory=set)
-    changed_stack_addresses: Set[int] = field(default_factory=set)
+    registers: Dict[str, int]
+    stack_base: int
+    stack: bytes
+
+    def changed_registers(self, current: Dict[str, int]) -> Set[str]:
+        """Return the names of registers whose value is now different."""
+        return {n for n, value in current.items() if self.registers.get(n) != value}
+
+    def changed_stack(self, current: StackSnapshot) -> Set[int]:
+        """Return the addresses of words in *current* that are now different."""
+        start = current.sp_value - self.stack_base
+        if not 0 <= start < len(self.stack):
+            return set()  # the stack pointer is outside the stack region
+        before = self.stack[start : start + len(current.data)]
+        size = current.word_size
+        return {
+            current.sp_value + i
+            for i in range(0, len(before), size)
+            if before[i : i + size] != current.data[i : i + size]
+        }
 
 
 class StateManager:
-    """Captures, compares, serializes, and deserializes CPU/memory state.
+    """Captures, serializes, and deserializes CPU/memory state.
 
-    Provides methods to snapshot the current engine state, compare snapshots
-    to detect changes, and persist/restore state via JSON files with schema
+    Provides methods to snapshot the current engine state for detecting
+    changes, and to persist/restore state via JSON files with schema
     validation.
 
     Parameters:
         engine: The EngineManager instance to capture state from and restore to.
     """
 
-    def __init__(self, engine: "EngineManager") -> None:
+    def __init__(self, engine: EngineManager) -> None:
         self._engine = engine
 
     def capture(self) -> Dict[str, Any]:
@@ -101,55 +121,14 @@ class StateManager:
 
         return state
 
-    def compare(self, previous: Dict[str, Any]) -> StateChanges:
-        """Compare the current engine state against a previous capture.
-
-        Identifies registers whose values have changed and stack memory
-        addresses whose contents differ between the previous capture and
-        the current state.
-
-        Parameters:
-            previous: A state dictionary from a prior call to capture().
-
-        Returns:
-            A StateChanges instance with changed registers and stack addresses.
-        """
-        changes = StateChanges()
-
-        # Compare registers
-        prev_registers = previous.get("registers", {})
-        for reg_name in self._engine.arch_config.registers:
-            try:
-                current_value = self._engine.read_register(reg_name)
-            except (KeyError, Exception):
-                continue
-
-            prev_value = prev_registers.get(reg_name)
-            if prev_value is None or current_value != prev_value:
-                changes.changed_registers.add(reg_name)
-
-        # Compare stack memory
-        prev_regions = previous.get("memory_regions", {})
-        if "stack" in prev_regions:
-            stack_info = prev_regions["stack"]
-            stack_base = stack_info["base"]
-            stack_size = stack_info["size"]
-            prev_data = bytes.fromhex(stack_info["data"])
-
-            try:
-                current_data = self._engine.read_memory(stack_base, stack_size)
-            except Exception:
-                current_data = b""
-
-            word_size = self._engine.arch_config.word_size
-            # Compare word by word
-            for offset in range(0, min(len(prev_data), len(current_data)), word_size):
-                prev_word = prev_data[offset : offset + word_size]
-                curr_word = current_data[offset : offset + word_size]
-                if prev_word != curr_word:
-                    changes.changed_stack_addresses.add(stack_base + offset)
-
-        return changes
+    def snapshot(self) -> Snapshot:
+        """Copy the registers and stack, to find out later what changed."""
+        stack_base, stack_size = self._engine.get_memory_regions()["stack"]
+        return Snapshot(
+            registers=self._engine.get_register_snapshot().registers,
+            stack_base=stack_base,
+            stack=self._engine.read_memory(stack_base, stack_size),
+        )
 
     def save(self, filepath: str) -> None:
         """Capture state and write it to a JSON file.

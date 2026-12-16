@@ -480,3 +480,24 @@ def test_dumped_assembly_can_be_loaded_again(x64: Session, tmp_path: Path) -> No
     x64.type("reset")
     assert "error" not in x64.type(f"load_asm {tmp_path}/dump.asm")
     assert x64.engine.read_memory(0x400000, 64) == code
+
+
+# ---------------------------------------------------------------------------
+# Change highlighting
+# ---------------------------------------------------------------------------
+
+
+def test_snapshot_reports_what_changed(x64: Session) -> None:
+    before = x64.repl.state_mgr.snapshot()
+    x64.type("push 5")
+
+    registers = x64.engine.get_register_snapshot().registers
+    assert before.changed_registers(registers) == {"rsp", "rip"}
+    stack = x64.engine.get_stack_snapshot(size=32)
+    assert before.changed_stack(stack) == {x64.reg("rsp")}
+
+
+def test_snapshot_ignores_a_stack_pointer_outside_the_stack(x64: Session) -> None:
+    before = x64.repl.state_mgr.snapshot()
+    x64.type("set_reg rsp 0x10000000")
+    assert before.changed_stack(x64.engine.get_stack_snapshot(size=32)) == set()

@@ -32,7 +32,7 @@ from opasm.exceptions import (
     MemoryAccessError,
     OpasmError,
 )
-from opasm.state import StateManager
+from opasm.state import Snapshot, StateManager
 
 
 class OpasmREPL:
@@ -55,7 +55,6 @@ class OpasmREPL:
 
         self._auto_display: bool = True
         self._direct_mode: bool = False
-        self._previous_state: dict[str, Any] = {}
 
         self._dispatcher: CommandDispatcher = CommandDispatcher(
             context=self,
@@ -222,12 +221,12 @@ class OpasmREPL:
         Args:
             input_str: Raw user input to assemble and execute.
         """
-        self._previous_state = self._state_mgr.capture()
+        before = self._state_mgr.snapshot()
         self._engine.assemble_and_execute(input_str, direct=self._direct_mode)
         self._display.print_info(
             f"{'Executed (direct)' if self._direct_mode else 'Executed'}: {input_str}"
         )
-        self._display_auto_panels()
+        self._display_auto_panels(before)
 
     # ------------------------------------------------------------------
     # REPL run loop
@@ -279,32 +278,25 @@ class OpasmREPL:
     # Auto-display panels
     # ------------------------------------------------------------------
 
-    def _display_auto_panels(self) -> None:
-        """Display register, stack, and code panels if auto-display is enabled."""
+    def _display_auto_panels(self, before: Snapshot) -> None:
+        """Display register, stack, and code panels if auto-display is enabled.
+
+        Args:
+            before: State before the command ran, to highlight what changed.
+        """
         show_regs, show_stack, show_code = self._display.should_show_panels(
             self._auto_display
         )
 
-        if not any((show_regs, show_stack, show_code)):
-            return
-
-        # Get state changes
-        if self._previous_state:
-            changes = self._state_mgr.compare(self._previous_state)
-        else:
-            from opasm.state import StateChanges
-
-            changes = StateChanges()
-
         if show_regs:
             snapshot = self._engine.get_register_snapshot()
-            snapshot.changed = changes.changed_registers
+            snapshot.changed = before.changed_registers(snapshot.registers)
             self._display.render_registers(snapshot, compact=True)
 
         if show_stack:
             try:
                 stack_snap = self._engine.get_stack_snapshot(size=32)
-                stack_snap.changed_addresses = changes.changed_stack_addresses
+                stack_snap.changed_addresses = before.changed_stack(stack_snap)
                 self._display.render_stack(stack_snap, compact=True)
             except MemoryAccessError:
                 pass
@@ -315,9 +307,6 @@ class OpasmREPL:
                 self._display.render_code(code_snap, compact=True)
             except (MemoryAccessError, AssemblyError):
                 pass
-
-        # Update previous state for next comparison
-        self._previous_state = self._state_mgr.capture()
 
     # ------------------------------------------------------------------
     # Helper: parse value (supports hex, decimal, register deref)
@@ -374,8 +363,6 @@ class OpasmREPL:
                 return
             new_config = get_architecture(arch_name)
             self._engine.switch_architecture(new_config)
-            self._state_mgr = StateManager(self._engine)
-            self._previous_state = {}
             self._display.print_info(f"Switched to {arch_name.upper()} architecture")
         else:
             self._display.print_info(
@@ -418,12 +405,12 @@ class OpasmREPL:
             self._display.print_error("Usage: asm <instruction>")
             return
         instruction = " ".join(args)
-        self._previous_state = self._state_mgr.capture()
+        before = self._state_mgr.snapshot()
         self._engine.assemble_and_execute(instruction, direct=self._direct_mode)
         self._display.print_info(
             f"{'Executed (direct)' if self._direct_mode else 'Executed'}: {instruction}"
         )
-        self._display_auto_panels()
+        self._display_auto_panels(before)
 
     def _cmd_disasm(self, context: CommandContext, args: List[str]) -> None:
         """Disassemble at address."""
@@ -504,26 +491,25 @@ class OpasmREPL:
     def _cmd_reset(self, context: CommandContext, args: List[str]) -> None:
         """Reset emulator."""
         self._engine.reset()
-        self._previous_state = {}
         self._display.print_info("CPU state reset")
 
     def _cmd_step(self, context: CommandContext, args: List[str]) -> None:
         """Step one instruction."""
-        self._previous_state = self._state_mgr.capture()
+        before = self._state_mgr.snapshot()
         self._engine.step()
         self._display.print_info("Stepped one instruction")
-        self._display_auto_panels()
+        self._display_auto_panels(before)
 
     def _cmd_run(self, context: CommandContext, args: List[str]) -> None:
         """Run until breakpoint."""
         count = self._parse_value(args[0]) if args else 10
-        self._previous_state = self._state_mgr.capture()
+        before = self._state_mgr.snapshot()
         executed = self._engine.run(count)
         self._display.print_info(f"Executed {executed} instructions")
         current_ip = self._engine.instruction_pointer
         if executed and current_ip in self._engine.breakpoints:
             self._display.print_info(f"Hit breakpoint at 0x{current_ip:x}")
-        self._display_auto_panels()
+        self._display_auto_panels(before)
 
     def _cmd_save(self, context: CommandContext, args: List[str]) -> None:
         """Save state to file."""
@@ -539,7 +525,6 @@ class OpasmREPL:
             self._display.print_error("Usage: load <filename>")
             return
         self._state_mgr.load(args[0])
-        self._previous_state = {}
         self._display.print_info(f"State loaded from {args[0]}")
 
     def _cmd_load_asm(self, context: CommandContext, args: List[str]) -> None:
