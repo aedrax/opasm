@@ -42,7 +42,7 @@ If it's not a command, it's treated as an instruction.
 
 ![image](https://github.com/user-attachments/assets/13d90e2d-50b1-4786-a105-74ec4f8807b7)
 
-Changed values show up bold. The display adapts to your terminal height (registers only at 25+ lines, stack at 35+, code at 45+).
+Changed values show up bold. The display adapts to your terminal height (registers and flags at 25+ lines, stack at 35+, code at 45+).
 
 ## Commands
 
