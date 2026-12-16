@@ -116,89 +116,55 @@ class DisplayRenderer:
             snapshot: RegisterSnapshot containing register values and change info.
             compact: If True, render in compact multi-column mode without headers.
         """
-        if compact:
-            table = Table(
-                title=f"Registers ({snapshot.arch_name.upper()})",
-                box=box.ROUNDED,
-                show_header=False,
-                padding=0,
-            )
-            table.add_column("", style="cyan", min_width=8)
-            table.add_column("", style="yellow", min_width=12)
-            table.add_column("", style="cyan", min_width=8)
-            table.add_column("", style="yellow", min_width=12)
-            table.add_column("", style="cyan", min_width=8)
-            table.add_column("", style="yellow", min_width=12)
-
-            reg_data: List[List[str]] = []
-            for reg_name, value in snapshot.registers.items():
-                hex_val = f"0x{value:0{snapshot.word_size * 2}x}"
-
-                if reg_name in snapshot.changed:
-                    reg_name_display = f"[bold]{reg_name.upper()}[/bold]"
-                    hex_val_display = f"[bold]{hex_val}[/bold]"
-                else:
-                    reg_name_display = reg_name.upper()
-                    hex_val_display = hex_val
-
-                reg_data.append([reg_name_display, hex_val_display])
-
-            # Split into 3 columns for compact display
-            third = len(reg_data) // 3
-            col1 = reg_data[:third]
-            col2 = reg_data[third : third * 2]
-            col3 = reg_data[third * 2 :]
-
-            for i in range(max(len(col1), len(col2), len(col3))):
-                c1 = col1[i] if i < len(col1) else ["", ""]
-                c2 = col2[i] if i < len(col2) else ["", ""]
-                c3 = col3[i] if i < len(col3) else ["", ""]
-                table.add_row(c1[0], c1[1], c2[0], c2[1], c3[0], c3[1])
-        else:
-            # Full display for manual register command
-            table = Table(
-                title=f"Registers ({snapshot.arch_name.upper()})",
-                box=box.ROUNDED,
-            )
-            table.add_column("Register", style="cyan", min_width=10)
-            table.add_column("Hex Value", style="yellow", min_width=18)
-            table.add_column("Decimal", style="green", min_width=15)
-            table.add_column("Register", style="cyan", min_width=10)
-            table.add_column("Hex Value", style="yellow", min_width=18)
-            table.add_column("Decimal", style="green", min_width=15)
-
-            reg_data_full: List[List[str]] = []
-            for reg_name, value in snapshot.registers.items():
-                hex_val = f"0x{value:0{snapshot.word_size * 2}x}"
-
-                if reg_name in snapshot.changed:
-                    reg_name_display = f"[bold]{reg_name.upper()}[/bold]"
-                    hex_val_display = f"[bold]{hex_val}[/bold]"
-                    decimal_display = f"[bold]{value}[/bold]"
-                else:
-                    reg_name_display = reg_name.upper()
-                    hex_val_display = hex_val
-                    decimal_display = str(value)
-
-                reg_data_full.append(
-                    [reg_name_display, hex_val_display, decimal_display]
-                )
-
-            # Split into two columns
-            mid = len(reg_data_full) // 2
-            left_col = reg_data_full[:mid]
-            right_col = reg_data_full[mid:]
-
-            for i in range(max(len(left_col), len(right_col))):
-                left = left_col[i] if i < len(left_col) else ["", "", ""]
-                right = right_col[i] if i < len(right_col) else ["", "", ""]
-                table.add_row(left[0], left[1], left[2], right[0], right[1], right[2])
+        # Side by side if they fit, but never so many that a value is cut off
+        for groups in range(3 if compact else 2, 0, -1):
+            table = self._registers_table(snapshot, compact, groups)
+            unlimited = self._console.options.update(width=1000)
+            width = self._console.measure(table, options=unlimited).maximum
+            if width <= self._console.width:
+                break
 
         flags_table = self._flags_table(snapshot)
         if flags_table is None:
             self._console.print(table)
         else:
             self._console.print(Columns([table, flags_table]))
+
+    def _registers_table(
+        self, snapshot: RegisterSnapshot, compact: bool, groups: int
+    ) -> Table:
+        """Build the registers table.
+
+        Args:
+            snapshot: RegisterSnapshot containing register values and change info.
+            compact: If True, leave out the headers, padding and decimal values.
+            groups: How many registers to put side by side.
+        """
+        table = Table(
+            title=f"Registers ({snapshot.arch_name.upper()})",
+            box=box.ROUNDED,
+            show_header=not compact,
+            padding=0 if compact else (0, 1),
+        )
+        for _ in range(groups):
+            table.add_column("Register", style="cyan", overflow="fold")
+            table.add_column("Hex Value", style="yellow", overflow="fold")
+            if not compact:
+                table.add_column("Decimal", style="green", overflow="fold")
+
+        cells: List[List[Text]] = []
+        for name, value in snapshot.registers.items():
+            style = "bold" if name in snapshot.changed else ""
+            row = [name.upper(), f"0x{value:0{snapshot.word_size * 2}x}"]
+            if not compact:
+                row.append(str(value))
+            cells.append([Text(cell, style=style) for cell in row])
+
+        # Fill each group from top to bottom
+        height = -(-len(cells) // groups)
+        for i in range(height):
+            table.add_row(*(cell for row in cells[i::height] for cell in row))
+        return table
 
     def _flags_table(self, snapshot: RegisterSnapshot) -> Optional[Table]:
         """Build the decoded flags table, or None if there are no flags.

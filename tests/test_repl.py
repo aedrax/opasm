@@ -1,6 +1,7 @@
 """End-to-end tests that type commands into a real OpasmREPL."""
 
 import json
+import re
 import struct
 from io import StringIO
 from pathlib import Path
@@ -581,3 +582,39 @@ def test_ppc_floating_point_survives_faults_and_reset(arch: str) -> None:
     assert "error" not in session.type("fadd 1, 2, 3")
     session.type("reset")
     assert "error" not in session.type("fadd 1, 2, 3")
+
+
+# ---------------------------------------------------------------------------
+# Register panels fit the terminal
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("width", [60, 80, 100, 200])
+@pytest.mark.parametrize("compact", [True, False])
+@pytest.mark.parametrize("arch", sorted(ARCHITECTURES))
+def test_every_register_is_shown_in_full(arch: str, compact: bool, width: int) -> None:
+    snapshot = Session(arch).engine.get_register_snapshot()
+    digits = snapshot.word_size * 2
+    # Widest possible values, each different
+    for i, name in enumerate(snapshot.registers):
+        snapshot.registers[name] = (1 << digits * 4) - 1 - i
+    snapshot.changed = set(snapshot.registers)
+
+    out = StringIO()
+    renderer = DisplayRenderer(Console(file=out, width=width))
+    renderer.render_registers(snapshot, compact=compact)
+
+    for name, value in snapshot.registers.items():
+        cells = [name.upper(), f"0x{value:0{digits}x}"]
+        if not compact:
+            cells.append(str(value))
+        pattern = r"│\s*" + r"\s*│\s*".join(map(re.escape, cells)) + r"\s*│"
+        assert re.search(pattern, out.getvalue()), cells
+
+
+def test_x64_keeps_three_register_columns_at_80_wide(x64: Session) -> None:
+    """Fewer columns would push the typed line off a short terminal."""
+    out = StringIO()
+    snapshot = x64.engine.get_register_snapshot()
+    DisplayRenderer(Console(file=out, width=80)).render_registers(snapshot, compact=True)
+    assert any(line.count("0x") == 3 for line in out.getvalue().splitlines())
