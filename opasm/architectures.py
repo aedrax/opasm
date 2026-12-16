@@ -250,6 +250,9 @@ from unicorn.x86_const import (
     UC_X86_REG_EIP,
     UC_X86_REG_ESI,
     UC_X86_REG_ESP,
+    UC_X86_REG_FPCW,
+    UC_X86_REG_FPTAG,
+    UC_X86_REG_MXCSR,
     UC_X86_REG_R8,
     UC_X86_REG_R9,
     UC_X86_REG_R10,
@@ -464,6 +467,15 @@ def _numbered(constants: Any, prefix: str, name: str, count: int) -> Dict[str, i
     return {f"{name}{i}": getattr(constants, f"{prefix}{i}") for i in range(count)}
 
 
+# What programs expect, as set by FNINIT: full precision and an empty x87 stack.
+# Unicorn starts with zeros, which mean low precision as soon as they are loaded.
+_X86_STARTUP_BITS: Dict[int, int] = {
+    UC_X86_REG_FPCW: 0x37F,
+    UC_X86_REG_FPTAG: 0xFFFF,
+    UC_X86_REG_MXCSR: 0x1F80,
+}
+
+
 ARCHITECTURES: Dict[str, ArchConfig] = {
     "x86": ArchConfig(
         name="x86",
@@ -506,6 +518,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         word_size=4,
         float_registers=_numbered(x86_const, "UC_X86_REG_XMM", "xmm", 8),
         float_register_size=16,
+        startup_bits=_X86_STARTUP_BITS,
     ),
     "x64": ArchConfig(
         name="x64",
@@ -548,6 +561,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         word_size=8,
         float_registers=_numbered(x86_const, "UC_X86_REG_XMM", "xmm", 16),
         float_register_size=16,
+        startup_bits=_X86_STARTUP_BITS,
     ),
     "arm": ArchConfig(
         name="arm",

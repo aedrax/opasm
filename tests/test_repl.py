@@ -821,7 +821,11 @@ def fregs(session: Session) -> dict[str, list[str]]:
 def test_fregs_lists_every_register(arch: str, names: list[str]) -> None:
     rows = fregs(Session(arch))
     assert sorted(rows) == sorted(names)
-    assert all(set(cells[0]) <= set("0x") for cells in rows.values())
+    for name, cells in rows.items():
+        if name.startswith("ST"):
+            assert cells[0] == "empty"
+        else:
+            assert set(cells[0]) <= set("0x")
 
 
 @pytest.mark.parametrize("arch", ["x86", "x64"])
@@ -921,3 +925,14 @@ def test_fregs_never_splits_a_number(width: int) -> None:
         "0.1": 2,
     }.items():
         assert [n.removeprefix("0x") for n in numbers].count(text) == count, text
+
+
+@pytest.mark.parametrize("arch", ["x86", "x64"])
+def test_x87_and_sse_start_like_after_fninit(arch: str) -> None:
+    session = Session(arch)
+    stack = session.engine.arch_config.stack_base + _STACK_OFFSET
+    pointer = "esp" if arch == "x86" else "rsp"
+    session.type(f"fnstcw word ptr [{pointer}]")
+    session.type(f"stmxcsr dword ptr [{pointer}+4]")
+    data = session.engine.read_memory(stack, 8)
+    assert struct.unpack("<H2xI", data) == (0x37F, 0x1F80)
