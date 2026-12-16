@@ -12,10 +12,11 @@ Public classes:
     DisasmEntry - A single disassembled instruction.
 """
 
+import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
-from capstone import CS_MODE_BIG_ENDIAN, CS_MODE_LITTLE_ENDIAN, Cs
+from capstone import CS_MODE_BIG_ENDIAN, CS_MODE_LITTLE_ENDIAN, Cs, CsInsn
 from keystone import KS_MODE_BIG_ENDIAN, KS_MODE_LITTLE_ENDIAN, Ks, KsError
 from unicorn import UC_MODE_BIG_ENDIAN, UC_MODE_LITTLE_ENDIAN, Uc, UcError
 
@@ -108,6 +109,9 @@ _REGION_SIZE = 0x100000  # 1 MB per region
 _STACK_OFFSET = 0x80000  # Initial SP offset within the stack region
 _DIRECT_EXEC_ADDR = 0x50000000  # Temporary address for direct execution
 _DIRECT_EXEC_SIZE = 0x1000  # 4 KB for direct execution buffer
+
+# x86 string instructions that repeat, as Capstone prints them ("rep stosb").
+_REP_STRING = re.compile(r"rep\w* (movs|stos|lods|cmps|scas|ins|outs)")
 
 
 # ---------------------------------------------------------------------------
@@ -276,10 +280,7 @@ class EngineManager:
             machine_code = self.assemble(instruction, _DIRECT_EXEC_ADDR)
             self._execute_direct(instruction, machine_code)
         else:
-            current_ip = self._uc.reg_read(
-                self._arch_config.instruction_pointer_register
-            )
-            machine_code = self.assemble(instruction, current_ip)
+            machine_code = self.assemble(instruction, self._read_ip())
             self._execute_from_memory(instruction, machine_code)
 
     # ------------------------------------------------------------------
@@ -289,35 +290,12 @@ class EngineManager:
     def step(self) -> None:
         """Execute one instruction at the current IP.
 
-        Reads the instruction at the current instruction pointer, disassembles
-        it to determine its size, then emulates exactly one instruction.
-
         Raises:
             MemoryAccessError: If the IP points to unmapped memory.
             AssemblyError: If no valid instruction is found at the current IP.
         """
-        ip_reg = self._arch_config.instruction_pointer_register
-        current_ip = self._uc.reg_read(ip_reg)
-
-        try:
-            data = bytes(self._uc.mem_read(current_ip, 16))
-        except UcError as exc:
-            raise MemoryAccessError(
-                f"Cannot read memory at IP 0x{current_ip:x}: {exc}",
-                address=current_ip,
-                nearest_base=self._arch_config.code_base,
-                nearest_size=_REGION_SIZE,
-            ) from exc
-
-        instructions = list(self._cs.disasm(data, current_ip, 1))
-        if not instructions:
-            raise AssemblyError(f"No valid instruction found at 0x{current_ip:x}")
-
-        insn = instructions[0]
-        try:
-            self._uc.emu_start(current_ip, current_ip + insn.size)
-        except UcError as exc:
-            self._handle_uc_error(exc, current_ip)
+        current_ip = self._read_ip()
+        self._emulate_one(current_ip, self._decode(current_ip))
 
     def run(self, count: int = 10) -> int:
         """Execute up to *count* instructions, stopping at breakpoints.
@@ -332,36 +310,12 @@ class EngineManager:
             MemoryAccessError: If execution hits unmapped memory.
             AssemblyError: If no valid instruction is found.
         """
-        ip_reg = self._arch_config.instruction_pointer_register
         executed = 0
 
         for _ in range(count):
-            current_ip = self._uc.reg_read(ip_reg)
-
-            # Check breakpoints
-            if current_ip in self._breakpoints:
+            if self._read_ip() in self._breakpoints:
                 break
-
-            try:
-                data = bytes(self._uc.mem_read(current_ip, 16))
-            except UcError as exc:
-                raise MemoryAccessError(
-                    f"Cannot read memory at 0x{current_ip:x}: {exc}",
-                    address=current_ip,
-                    nearest_base=self._arch_config.code_base,
-                    nearest_size=_REGION_SIZE,
-                ) from exc
-
-            instructions = list(self._cs.disasm(data, current_ip, 1))
-            if not instructions:
-                raise AssemblyError(f"No valid instruction found at 0x{current_ip:x}")
-
-            insn = instructions[0]
-            try:
-                self._uc.emu_start(current_ip, current_ip + insn.size)
-            except UcError as exc:
-                self._handle_uc_error(exc, current_ip)
-
+            self.step()
             executed += 1
 
         return executed
@@ -450,6 +404,9 @@ class EngineManager:
         """
         try:
             self._uc.mem_write(address, data)
+            if data:
+                # Unicorn caches translated code and would run the old bytes.
+                self._uc.ctl_remove_cache(address, address + len(data))
         except UcError as exc:
             nearest_base, nearest_size = self._find_nearest_region(address)
             raise MemoryAccessError(
@@ -736,6 +693,51 @@ class EngineManager:
             self._arch_config.stack_base + _STACK_OFFSET,
         )
 
+    def _read_ip(self) -> int:
+        """Return the current instruction pointer."""
+        return self._uc.reg_read(self._arch_config.instruction_pointer_register)
+
+    def _decode(self, address: int) -> CsInsn:
+        """Disassemble the single instruction at an address."""
+        try:
+            data = bytes(self._uc.mem_read(address, 16))
+        except UcError as exc:
+            raise MemoryAccessError(
+                f"Cannot read memory at IP 0x{address:x}: {exc}",
+                address=address,
+                nearest_base=self._arch_config.code_base,
+                nearest_size=_REGION_SIZE,
+            ) from exc
+
+        for insn in self._cs.disasm(data, address, 1):
+            return insn
+        raise AssemblyError(f"No valid instruction found at 0x{address:x}")
+
+    def _emulate_one(self, address: int, insn: Optional[CsInsn]) -> None:
+        """Execute exactly one instruction, wherever it jumps to."""
+        try:
+            if insn is not None and _REP_STRING.match(insn.mnemonic):
+                # Unicorn counts every repetition, so run to the next address.
+                self._uc.emu_start(address, address + insn.size)
+            else:
+                # Stop by count only: stopping by address would miss jumps, and
+                # on MIPS leaves the PC unchanged.
+                self._uc.emu_start(address, 0, count=1)
+        except UcError as exc:
+            self._handle_uc_error(exc, address)
+
+    def _emulate_line(self, address: int, machine_code: bytes) -> None:
+        """Execute code assembled from one typed line.
+
+        A line may hold several instructions ("a; b", or a MIPS branch with the
+        nop Keystone adds), so keep going until control leaves the line.
+        """
+        insns = {insn.address: insn for insn in self._cs.disasm(machine_code, address)}
+        self._emulate_one(address, insns.get(address))
+        if len(insns) > 1:
+            while address <= (ip := self._read_ip()) < address + len(machine_code):
+                self._emulate_one(ip, insns.get(ip))
+
     def _execute_direct(self, instruction: str, machine_code: bytes) -> None:
         """Execute machine code in direct mode (temporary buffer)."""
         # Ensure the direct execution buffer is mapped
@@ -748,19 +750,15 @@ class EngineManager:
                 self._direct_exec_mapped = True
 
         # Write and execute
-        self._uc.mem_write(_DIRECT_EXEC_ADDR, machine_code)
+        self.write_memory(_DIRECT_EXEC_ADDR, machine_code)
         ip_reg = self._arch_config.instruction_pointer_register
         original_ip = self._uc.reg_read(ip_reg)
 
         try:
-            self._uc.emu_start(_DIRECT_EXEC_ADDR, _DIRECT_EXEC_ADDR + len(machine_code))
-        except UcError as exc:
-            # Restore IP before raising
+            self._emulate_line(_DIRECT_EXEC_ADDR, machine_code)
+        finally:
+            # Direct mode doesn't advance IP
             self._uc.reg_write(ip_reg, original_ip)
-            self._handle_uc_error(exc, _DIRECT_EXEC_ADDR)
-
-        # Restore original IP (direct mode doesn't advance IP)
-        self._uc.reg_write(ip_reg, original_ip)
 
         self._code_history.append(
             {
@@ -773,23 +771,10 @@ class EngineManager:
 
     def _execute_from_memory(self, instruction: str, machine_code: bytes) -> None:
         """Execute machine code from the code region (normal mode)."""
-        ip_reg = self._arch_config.instruction_pointer_register
-        current_ip = self._uc.reg_read(ip_reg)
+        current_ip = self._read_ip()
 
-        try:
-            self._uc.mem_write(current_ip, machine_code)
-        except UcError as exc:
-            raise MemoryAccessError(
-                f"Cannot write instruction at 0x{current_ip:x}: {exc}",
-                address=current_ip,
-                nearest_base=self._arch_config.code_base,
-                nearest_size=_REGION_SIZE,
-            ) from exc
-
-        try:
-            self._uc.emu_start(current_ip, current_ip + len(machine_code))
-        except UcError as exc:
-            self._handle_uc_error(exc, current_ip)
+        self.write_memory(current_ip, machine_code)
+        self._emulate_line(current_ip, machine_code)
 
         self._code_history.append(
             {

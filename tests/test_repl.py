@@ -98,3 +98,144 @@ def test_jump_target_is_encoded_from_its_own_address(arch: str) -> None:
     session.engine.write_memory(source, code)
 
     assert f"{target:x}" in session.engine.disassemble(source, 1)[0].operands
+
+
+# ---------------------------------------------------------------------------
+# One step runs one instruction
+# ---------------------------------------------------------------------------
+
+TWO_MOVES = {
+    "x86": ("mov eax, 1", "mov ebx, 2", "eax", "ebx"),
+    "x64": ("mov rax, 1", "mov rbx, 2", "rax", "rbx"),
+    "arm": ("mov r0, #1", "mov r1, #2", "r0", "r1"),
+    "arm64": ("mov x0, #1", "mov x1, #2", "x0", "x1"),
+    "mips32": ("addiu $v0, $zero, 1", "addiu $v1, $zero, 2", "r2 (v0)", "r3 (v1)"),
+    "mips64": ("addiu $v0, $zero, 1", "addiu $v1, $zero, 2", "r2 (v0)", "r3 (v1)"),
+    "ppc32": ("li 3, 1", "li 4, 2", "r3", "r4"),
+}
+
+
+def ip_of(session: Session) -> int:
+    return session.engine._uc.reg_read(
+        session.engine.arch_config.instruction_pointer_register
+    )
+
+
+def load(session: Session, *lines: str) -> None:
+    """Write assembled lines to the code region without running them."""
+    address = session.engine.arch_config.code_base
+    for line in lines:
+        code = session.engine.assemble(line, address)
+        session.engine.write_memory(address, code)
+        address += len(code)
+
+
+@pytest.mark.parametrize("arch", sorted(TWO_MOVES))
+def test_typed_instructions_run_and_advance(arch: str) -> None:
+    first, second, reg1, reg2 = TWO_MOVES[arch]
+    session = Session(arch)
+    start = ip_of(session)
+
+    session.type(first)
+    middle = ip_of(session)
+    session.type(second)
+
+    assert start < middle < ip_of(session)
+    assert (session.reg(reg1), session.reg(reg2)) == (1, 2)
+
+
+@pytest.mark.parametrize("arch", sorted(TWO_MOVES))
+def test_step_runs_loaded_instructions_in_turn(arch: str) -> None:
+    first, second, reg1, reg2 = TWO_MOVES[arch]
+    session = Session(arch)
+    load(session, first, second)
+
+    session.type("step")
+    assert (session.reg(reg1), session.reg(reg2)) == (1, 0)
+    session.type("step")
+    assert (session.reg(reg1), session.reg(reg2)) == (1, 2)
+
+
+@pytest.mark.parametrize("arch", sorted(TWO_MOVES))
+def test_step_stops_at_the_jump_target(arch: str) -> None:
+    session = Session(arch)
+    target = session.engine.arch_config.code_base + 0x40
+    load(session, JUMPS[arch].format(hex(target)))
+
+    assert "error" not in session.type("step")
+    assert ip_of(session) == target
+
+
+def test_run_counts_instructions_inside_a_loop(x64: Session) -> None:
+    load(x64, "mov rcx, 3", "x: dec rcx; jnz x")
+    x64.type("run 3")
+    assert (x64.reg("rcx"), x64.reg("rip")) == (2, 0x400007)
+
+
+def test_breakpoint_inside_a_loop_is_hit(x64: Session) -> None:
+    load(x64, "mov rcx, 3", "x: dec rcx; jnz x")
+    x64.type("bp 0x40000a")
+    x64.type("run 100")
+    assert (x64.reg("rcx"), x64.reg("rip")) == (2, 0x40000A)
+
+
+def test_jump_to_itself_returns(x64: Session) -> None:
+    assert "error" not in x64.type("jmp 0x400000")
+    x64.type("step")
+    assert x64.reg("rip") == 0x400000
+
+
+def test_rep_prefix_finishes_in_one_step(x64: Session) -> None:
+    x64.type("set_reg rdi 0x10000000")
+    x64.type("mov al, 0x41")
+    x64.type("mov rcx, 5")
+    x64.type("rep stosb")
+    assert x64.reg("rcx") == 0
+    assert x64.engine.read_memory(0x10000000, 6) == b"AAAAA\x00"
+
+    x64.type("reset")
+    load(x64, "mov rcx, 5", "lea rdi, [rsp]", "rep stosb", "nop")
+    x64.type("run 3")
+    assert x64.reg("rcx") == 0
+    assert x64.engine.disassemble(x64.reg("rip"), 1)[0].mnemonic == "nop"
+
+
+def test_every_instruction_on_a_typed_line_runs(x64: Session) -> None:
+    x64.type("mov rax, 1; mov rbx, 2")
+    assert (x64.reg("rax"), x64.reg("rbx")) == (1, 2)
+    x64.type("mov rcx, 3; x: inc rdx; dec rcx; jnz x")
+    assert (x64.reg("rcx"), x64.reg("rdx")) == (0, 3)
+
+
+@pytest.mark.parametrize(
+    "branch, landing", [("beq $v0, $v0, 16", 0x10), ("bne $v0, $v0, 16", 0x8)]
+)
+def test_mips_branch_includes_its_delay_slot(branch: str, landing: int) -> None:
+    session = Session("mips32")
+    session.type(branch)
+    assert ip_of(session) == 0x400000 + landing
+
+
+def test_direct_mode_keeps_ip_even_for_jumps(x64: Session) -> None:
+    x64.type("toggle_direct")
+    assert "error" not in x64.type("jmp 0x400040")
+    x64.type("mov rax, 7")
+    assert (x64.reg("rip"), x64.reg("rax")) == (0x400000, 7)
+
+
+@pytest.mark.parametrize("arch", sorted(TWO_MOVES))
+def test_rewritten_code_is_not_run_from_cache(arch: str) -> None:
+    first, second, reg1, reg2 = TWO_MOVES[arch]
+    session = Session(arch)
+    session.type("toggle_direct")
+    session.type(first)
+    session.type(second)
+    assert (session.reg(reg1), session.reg(reg2)) == (1, 2)
+
+
+def test_patching_part_of_an_instruction_takes_effect(x64: Session) -> None:
+    x64.type("mov rax, 1")
+    x64.type("set_mem 0x400003 9 1")
+    x64.type("set_reg rip 0x400000")
+    x64.type("step")
+    assert x64.reg("rax") == 9
