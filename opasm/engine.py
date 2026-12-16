@@ -182,15 +182,6 @@ class EngineManager:
         """Replace the code history with the given list."""
         self._code_history = list(value)
 
-    def append_code_history(self, entry: Dict[str, object]) -> None:
-        """Append a single entry to the code history.
-
-        Parameters:
-            entry: A dict with instruction, address, machine_code, and
-                   direct_execution keys.
-        """
-        self._code_history.append(entry)
-
     @property
     def breakpoints(self) -> Set[int]:
         """Return the current set of breakpoint addresses."""

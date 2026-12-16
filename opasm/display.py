@@ -14,7 +14,7 @@ Re-exported from opasm.engine for convenience:
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from rich import box
 from rich.columns import Columns

@@ -127,7 +127,7 @@ def test_unrecoverable_error_is_reraised(error: EngineInitError, cmd_name: str) 
 
     assert (
         raised
-    ), f"Expected EngineInitError to propagate, but dispatch returned normally"
+    ), "Expected EngineInitError to propagate, but dispatch returned normally"
 
     # print_error should NOT have been called (unrecoverable errors propagate)
     ctx.display.print_error.assert_not_called()

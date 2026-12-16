@@ -168,49 +168,6 @@ class Calculator:
 
         raise CalculationError("Expression contains unsupported operations")
 
-    def parse_value(self, value_str: str, registers: dict[str, int]) -> int:
-        """Parse a single value: decimal int, hex int, or register reference.
-
-        Args:
-            value_str: A string representing a single value. Can be:
-                - A decimal integer (e.g., "42", "-7")
-                - A hexadecimal integer (e.g., "0xFF", "0x1A")
-                - A register reference (e.g., "$eax", "$r0")
-            registers: Dictionary mapping register names (lowercase) to
-                their current integer values.
-
-        Returns:
-            The integer value parsed from the string.
-
-        Raises:
-            CalculationError: If the value cannot be parsed as any of the
-                supported formats or references an unknown register.
-        """
-        value_str = value_str.strip()
-
-        # Check for register reference
-        if value_str.startswith("$"):
-            reg_name = value_str[1:].lower()
-            if reg_name in registers:
-                return registers[reg_name]
-            else:
-                raise CalculationError(f"Unknown register: {reg_name}")
-
-        # Check for hex literal
-        if value_str.lower().startswith("0x"):
-            try:
-                return int(value_str, 16)
-            except ValueError as exc:
-                raise CalculationError(
-                    f"Invalid hexadecimal literal: {value_str}"
-                ) from exc
-
-        # Try decimal integer
-        try:
-            return int(value_str)
-        except ValueError as exc:
-            raise CalculationError(f"Cannot parse value: {value_str}") from exc
-
     def _substitute_registers(self, expression: str, registers: dict[str, int]) -> str:
         """Replace $register_name references with their integer values.
 

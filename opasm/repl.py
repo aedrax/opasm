@@ -2,7 +2,7 @@
 
 Provides the top-level OpasmREPL class that wires together all sub-modules
 (EngineManager, DisplayRenderer, StateManager, Calculator, CommandDispatcher)
-and implements the interactive prompt_toolkit loop with context-aware
+and implements the interactive prompt_toolkit loop with command-name
 completion and all command handlers.
 
 Public classes:
@@ -15,16 +15,16 @@ Public functions:
 from __future__ import annotations
 
 import sys
-from typing import Any, List
+from typing import List
 
 from prompt_toolkit import PromptSession
-from prompt_toolkit.completion import Completer, Completion, WordCompleter
+from prompt_toolkit.completion import WordCompleter
 
 from opasm.architectures import ARCHITECTURES, get_architecture, list_architectures
-from opasm.calculator import Calculator, CalculationError
+from opasm.calculator import Calculator
 from opasm.dispatcher import CommandContext, CommandDispatcher
 from opasm.display import DisplayRenderer
-from opasm.engine import EngineManager, split_statements
+from opasm.engine import CodeSnapshot, EngineManager, split_statements
 from opasm.exceptions import (
     AssemblyError,
     EngineInitError,
@@ -234,7 +234,7 @@ class OpasmREPL:
     def run(self) -> None:
         """Run the interactive REPL loop.
 
-        Renders the banner, creates a PromptSession with context-aware
+        Renders the banner, creates a PromptSession with command-name
         completion, and enters the prompt loop. Catches EngineInitError
         at the top level and exits; all other recoverable errors are
         handled by the dispatcher.
@@ -416,16 +416,9 @@ class OpasmREPL:
         if args:
             addr = self._parse_value(args[0])
         else:
-            addr = self._engine.read_register(
-                next(
-                    name
-                    for name, reg_id in self._engine.arch_config.registers.items()
-                    if reg_id == self._engine.arch_config.instruction_pointer_register
-                )
-            )
+            addr = self._engine.instruction_pointer
         count = self._parse_value(args[1]) if len(args) > 1 else 10
         entries = self._engine.disassemble(addr, count)
-        from opasm.engine import CodeSnapshot
 
         snapshot = CodeSnapshot(instructions=entries, current_ip=addr)
         self._display.render_code(snapshot, compact=False)
@@ -580,12 +573,7 @@ class OpasmREPL:
 
         self._engine.write_memory(address, data)
         # Set IP to start of loaded binary
-        ip_name = next(
-            name
-            for name, reg_id in self._engine.arch_config.registers.items()
-            if reg_id == self._engine.arch_config.instruction_pointer_register
-        )
-        self._engine.write_register(ip_name, address)
+        self._engine.instruction_pointer = address
         self._display.print_info(f"Loaded {len(data)} bytes at 0x{address:x}")
         self._display.print_info(f"Set instruction pointer to 0x{address:x}")
 
