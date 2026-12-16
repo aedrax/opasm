@@ -7,6 +7,7 @@
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use keystone::{Arch, Keystone, Mode};
 
@@ -14,6 +15,14 @@ use keystone::{Arch, Keystone, Mode};
 /// long files. It normally gets through megabytes in a second.
 const BASE_SECONDS: usize = 1;
 const BYTES_PER_SECOND: usize = 100_000;
+
+/// Keystone sets up tables that all instances share when the first one is made,
+/// without regard for other threads. A child must not start halfway through that.
+static SETUP: Mutex<()> = Mutex::new(());
+
+fn lock_setup() -> MutexGuard<'static, ()> {
+    SETUP.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Why some source text could not be assembled.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +47,7 @@ pub struct Assembler {
 
 impl Assembler {
     pub fn new(arch: Arch, mode: Mode) -> Result<Self, String> {
+        let _guard = lock_setup();
         match Keystone::new(arch, mode) {
             Ok(keystone) => Ok(Self { keystone }),
             Err(error) => Err(keystone::error_msg(error)),
@@ -122,7 +132,11 @@ fn in_child(seconds: usize, work: impl FnOnce(&dyn Fn(&[u8]))) -> io::Result<(Ve
     }
     let (reader, writer) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
 
-    match unsafe { libc::fork() } {
+    let child = {
+        let _guard = lock_setup();
+        unsafe { libc::fork() }
+    };
+    match child {
         -1 => Err(io::Error::last_os_error()),
         0 => unsafe {
             libc::alarm(seconds as libc::c_uint);
