@@ -18,7 +18,7 @@ Public functions:
 import re
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import Dict, List
+from typing import Any, Dict, List
 
 from capstone import (
     CS_ARCH_ARM,
@@ -47,6 +47,7 @@ from keystone import (
     KS_MODE_PPC32,
     KS_MODE_PPC64,
 )
+from unicorn import arm64_const, arm_const, mips_const, ppc_const, x86_const
 from unicorn import (
     UC_ARCH_ARM,
     UC_ARCH_ARM64,
@@ -294,6 +295,9 @@ class ArchConfig:
             stack and PPC64 cannot even fetch its first instruction.
         startup_bits: Bits to switch on in registers at startup, in order. Real
             CPUs start with floating point off and leave this to the system.
+        float_registers: Mapping of floating-point and vector register names to
+            engine constants. The x87 stack of x86 and x64 is not included.
+        float_register_size: Bytes in each of those registers.
     """
 
     name: str
@@ -313,6 +317,8 @@ class ArchConfig:
     word_size: int
     flat_memory: bool = False
     startup_bits: Dict[int, int] = field(default_factory=dict)
+    float_registers: Dict[str, int] = field(default_factory=dict)
+    float_register_size: int = 8
 
     @cached_property
     def register_ids(self) -> Dict[str, int]:
@@ -452,6 +458,12 @@ _MIPS_BASE_REGISTERS: Dict[str, int] = {
 # Architecture configurations
 # ---------------------------------------------------------------------------
 
+
+def _numbered(constants: Any, prefix: str, name: str, count: int) -> Dict[str, int]:
+    """Map name0, name1, ... to the engine constants that start with prefix."""
+    return {f"{name}{i}": getattr(constants, f"{prefix}{i}") for i in range(count)}
+
+
 ARCHITECTURES: Dict[str, ArchConfig] = {
     "x86": ArchConfig(
         name="x86",
@@ -492,6 +504,8 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         code_base=0x400000,
         data_base=0x10000000,
         word_size=4,
+        float_registers=_numbered(x86_const, "UC_X86_REG_XMM", "xmm", 8),
+        float_register_size=16,
     ),
     "x64": ArchConfig(
         name="x64",
@@ -532,6 +546,8 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         code_base=0x400000,
         data_base=0x10000000,
         word_size=8,
+        float_registers=_numbered(x86_const, "UC_X86_REG_XMM", "xmm", 16),
+        float_register_size=16,
     ),
     "arm": ArchConfig(
         name="arm",
@@ -571,6 +587,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
             UC_ARM_REG_C1_C0_2: 0xF << 20,  # Allow access to the unit
             UC_ARM_REG_FPEXC: 1 << 30,  # Switch it on
         },
+        float_registers=_numbered(arm_const, "UC_ARM_REG_D", "d", 32),
     ),
     "arm64": ArchConfig(
         name="arm64",
@@ -623,6 +640,8 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         code_base=0x400000,
         data_base=0x10000000,
         word_size=8,
+        float_registers=_numbered(arm64_const, "UC_ARM64_REG_V", "v", 32),
+        float_register_size=16,
     ),
     "mips32": ArchConfig(
         name="mips32",
@@ -641,6 +660,8 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         data_base=0x10000000,
         word_size=4,
         flat_memory=True,
+        float_registers=_numbered(mips_const, "UC_MIPS_REG_F", "f", 32),
+        float_register_size=4,
     ),
     "mips64": ArchConfig(
         name="mips64",
@@ -661,6 +682,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         flat_memory=True,
         # 64-bit mode, so odd-numbered registers can hold doubles too
         startup_bits={UC_MIPS_REG_CP0_STATUS: 1 << 26},
+        float_registers=_numbered(mips_const, "UC_MIPS_REG_F", "f", 32),
     ),
     "ppc32": ArchConfig(
         name="ppc32",
@@ -679,6 +701,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         data_base=0x20000000,
         word_size=4,
         startup_bits=_PPC_STARTUP_BITS,
+        float_registers=_numbered(ppc_const, "UC_PPC_REG_FPR", "fpr", 32),
     ),
     "ppc64": ArchConfig(
         name="ppc64",
@@ -698,6 +721,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         word_size=8,
         flat_memory=True,
         startup_bits=_PPC_STARTUP_BITS,
+        float_registers=_numbered(ppc_const, "UC_PPC_REG_FPR", "fpr", 32),
     ),
 }
 """Dict mapping architecture name strings to their ArchConfig instances."""

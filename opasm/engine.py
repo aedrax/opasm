@@ -12,7 +12,9 @@ Public classes:
     DisasmEntry - A single disassembled instruction.
 """
 
+import math
 import re
+import struct
 from dataclasses import dataclass, field
 from typing import Dict, List, NoReturn, Optional, Set, Tuple
 
@@ -26,12 +28,15 @@ from keystone import (
 )
 from unicorn import (
     UC_ARCH_MIPS,
+    UC_ARCH_PPC,
+    UC_ARCH_X86,
     UC_MODE_BIG_ENDIAN,
     UC_MODE_LITTLE_ENDIAN,
     UC_TLB_VIRTUAL,
     Uc,
     UcError,
 )
+from unicorn.x86_const import UC_X86_REG_FP0, UC_X86_REG_FPSW, UC_X86_REG_FPTAG
 
 from opasm.architectures import ArchConfig
 from opasm.exceptions import AssemblyError, EngineInitError, MemoryAccessError
@@ -80,6 +85,23 @@ class RegisterSnapshot:
     flag_register_name: Optional[str] = None
     flags: Optional[Dict[str, int]] = None
     flag_descriptions: Optional[Dict[str, str]] = None
+
+
+@dataclass
+class FloatRegister:
+    """One floating-point or vector register, decoded for rendering.
+
+    Attributes:
+        name: Register name (e.g., "xmm0").
+        raw: The whole register in hex, or "empty" for an unused x87 slot.
+        doubles: The 64-bit numbers it holds, lowest first.
+        floats: The 32-bit numbers it holds, lowest first.
+    """
+
+    name: str
+    raw: str
+    doubles: Tuple[float, ...] = ()
+    floats: Tuple[float, ...] = ()
 
 
 @dataclass
@@ -139,6 +161,18 @@ def split_statements(line: str) -> List[str]:
 # ---------------------------------------------------------------------------
 # EngineManager
 # ---------------------------------------------------------------------------
+
+
+def _x87_to_float(mantissa: int, exponent: int) -> float:
+    """Round an 80-bit number to a double. The exponent's top bit is the sign."""
+    sign = -1.0 if exponent & 0x8000 else 1.0
+    exponent &= 0x7FFF
+    if exponent == 0x7FFF:
+        return sign * math.inf if mantissa == 1 << 63 else math.nan
+    try:
+        return sign * math.ldexp(mantissa, exponent - 16383 - 63)
+    except OverflowError:
+        return sign * math.inf
 
 
 class EngineManager:
@@ -508,6 +542,56 @@ class EngineManager:
             flags=flags,
             flag_descriptions=flag_descriptions,
         )
+
+    def get_float_registers(self) -> List[FloatRegister]:
+        """Read and decode all floating-point and vector registers."""
+        config = self._arch_config
+        size = config.float_register_size
+        values = [self._uc.reg_read(reg) for reg in config.float_registers.values()]
+        raw = [value.to_bytes(size, "little") for value in values]
+
+        result = self._get_x87_stack() if config.uc_arch == UC_ARCH_X86 else []
+        for i, name in enumerate(config.float_registers):
+            data = raw[i]
+            if size == 4:
+                # A double takes up an even register and the one after it
+                data = raw[i] + raw[i + 1] if i % 2 == 0 else b""
+            result.append(
+                FloatRegister(
+                    name=name,
+                    raw=f"0x{values[i]:0{size * 2}x}",
+                    doubles=struct.unpack(f"<{len(data) // 8}d", data),
+                    # PPC keeps 32-bit numbers as 64-bit ones
+                    floats=()
+                    if config.uc_arch == UC_ARCH_PPC
+                    else struct.unpack(f"<{size // 4}f", raw[i]),
+                )
+            )
+        return result
+
+    def _get_x87_stack(self) -> List[FloatRegister]:
+        """Read ST0 to ST7, which are 80-bit numbers.
+
+        Unicorn's own ST registers leave out the exponent, so use the physical
+        registers and work out which one is the top of the stack.
+        """
+        top = self._uc.reg_read(UC_X86_REG_FPSW) >> 11 & 7
+        tags = self._uc.reg_read(UC_X86_REG_FPTAG)
+        result: List[FloatRegister] = []
+        for i in range(8):
+            slot = (top + i) % 8
+            if tags >> slot * 2 & 3 == 3:
+                result.append(FloatRegister(name=f"st{i}", raw="empty"))
+                continue
+            mantissa, exponent = self._uc.reg_read(UC_X86_REG_FP0 + slot)
+            result.append(
+                FloatRegister(
+                    name=f"st{i}",
+                    raw=f"0x{exponent:04x}{mantissa:016x}",
+                    doubles=(_x87_to_float(mantissa, exponent),),
+                )
+            )
+        return result
 
     def get_stack_snapshot(self, size: int = 64) -> StackSnapshot:
         """Capture a snapshot of stack memory.

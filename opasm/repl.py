@@ -109,6 +109,12 @@ class OpasmREPL:
             usage="Show all registers",
         )
         reg(
+            "fregs",
+            self._cmd_fregs,
+            aliases=[],
+            usage="Show floating-point and vector registers",
+        )
+        reg(
             "memory",
             self._cmd_memory,
             aliases=["mem"],
@@ -382,6 +388,12 @@ class OpasmREPL:
         """Show all registers."""
         snapshot = self._engine.get_register_snapshot()
         self._display.render_registers(snapshot, compact=False)
+
+    def _cmd_fregs(self, context: CommandContext, args: List[str]) -> None:
+        """Show floating-point and vector registers."""
+        self._display.render_float_registers(
+            self._engine.arch_config.name, self._engine.get_float_registers()
+        )
 
     def _cmd_memory(self, context: CommandContext, args: List[str]) -> None:
         """Show memory at address."""

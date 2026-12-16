@@ -14,7 +14,8 @@ Re-exported from opasm.engine for convenience:
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+import struct
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from rich import box
 from rich.columns import Columns
@@ -25,7 +26,13 @@ from rich.table import Table
 from rich.text import Text
 
 from opasm.dispatcher import CommandEntry
-from opasm.engine import CodeSnapshot, DisasmEntry, RegisterSnapshot, StackSnapshot
+from opasm.engine import (
+    CodeSnapshot,
+    DisasmEntry,
+    FloatRegister,
+    RegisterSnapshot,
+    StackSnapshot,
+)
 
 
 # Re-export snapshot dataclasses for convenience
@@ -36,6 +43,28 @@ __all__ = [
     "CodeSnapshot",
     "DisasmEntry",
 ]
+
+
+def _format_double(value: float) -> str:
+    """Write a 64-bit number with as few digits as identify it."""
+    return repr(value).removesuffix(".0")
+
+
+def _format_float(value: float) -> str:
+    """Write a 32-bit number with as few digits as identify it."""
+    for digits in range(6, 9):
+        text = f"{value:.{digits}g}"
+        if struct.pack("f", float(text)) == struct.pack("f", value):
+            return text
+    return f"{value:.9g}"
+
+
+def _join_numbers(numbers: Iterable[str], separator: str) -> str:
+    """Join the numbers in a register, leaving out zeros at the end."""
+    kept = list(numbers)
+    while len(kept) > 1 and kept[-1] == "0":
+        kept.pop()
+    return separator.join(kept)
 
 
 class DisplayRenderer:
@@ -163,6 +192,52 @@ class DisplayRenderer:
         for i in range(height):
             table.add_row(*(cell for row in cells[i::height] for cell in row))
         return table
+
+    def render_float_registers(
+        self, arch_name: str, registers: List[FloatRegister]
+    ) -> None:
+        """Render floating-point and vector registers with the numbers they hold.
+
+        Args:
+            arch_name: Architecture identifier (e.g., "x64").
+            registers: The decoded registers.
+        """
+        has_floats = any(reg.floats for reg in registers)
+
+        # As compact as needed for the terminal: registers side by side, then one
+        # per line, then each number on its own line. The last one is just tight
+        # enough for the longest numbers at 80 columns.
+        for groups, padding, separator in ((2, 1, ", "), (1, 1, ", "), (1, 0, "\n")):
+            table = Table(
+                title=f"Floating-Point Registers ({arch_name.upper()})",
+                box=box.ROUNDED,
+                padding=(0, padding),
+                show_edge=padding > 0,
+            )
+            for _ in range(groups):
+                table.add_column("Reg", style="cyan", no_wrap=True)
+                table.add_column("Hex Value", style="yellow", no_wrap=True)
+                table.add_column("Double", style="green", overflow="fold")
+                if has_floats:
+                    table.add_column("Float", style="magenta", overflow="fold")
+
+            cells: List[List[str]] = []
+            for reg in registers:
+                raw = reg.raw if padding else reg.raw.removeprefix("0x")
+                row = [reg.name.upper(), raw]
+                row.append(_join_numbers(map(_format_double, reg.doubles), separator))
+                if has_floats:
+                    row.append(_join_numbers(map(_format_float, reg.floats), separator))
+                cells.append(row)
+
+            # Fill each group from top to bottom
+            height = -(-len(cells) // groups)
+            for i in range(height):
+                table.add_row(*(cell for row in cells[i::height] for cell in row))
+            if self._fits(table):
+                break
+
+        self._console.print(table)
 
     def _fits(self, table: Table) -> bool:
         """Tell whether a table fits the terminal without cutting anything off."""

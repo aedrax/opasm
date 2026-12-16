@@ -12,7 +12,7 @@ from rich.console import Console
 
 from opasm.architectures import ARCHITECTURES
 from opasm.display import DisplayRenderer
-from opasm.engine import _STACK_OFFSET
+from opasm.engine import _STACK_OFFSET, FloatRegister
 from opasm.repl import OpasmREPL
 
 
@@ -786,3 +786,138 @@ def test_bit_breakdown_lists_every_bit() -> None:
     output = render(80, "render_calculation", 0xFFFFFFFF, "x", 8)
     assert [int(n) for n in re.findall(r"2\^(\d+)", output)] == list(range(32))
     assert [int(n) for n in re.findall(r"bit(\d+)", output)] == list(range(32))
+
+
+# ---------------------------------------------------------------------------
+# fregs
+# ---------------------------------------------------------------------------
+
+
+def fregs(session: Session) -> dict[str, list[str]]:
+    """Run fregs and return the cells after each register's name."""
+    rows: dict[str, list[str]] = {}
+    for line in session.type("fregs").splitlines():
+        cells = [cell.strip() for cell in line.strip("│").split("│")]
+        # One or two registers per line
+        for half in (cells[: len(cells) // 2], cells[len(cells) // 2 :], cells):
+            if len(half) in (3, 4) and re.fullmatch(r"[A-Z]+\d+", half[0]):
+                rows[half[0]] = half[1:]
+    return rows
+
+
+@pytest.mark.parametrize(
+    "arch, names",
+    [
+        ("x86", [f"ST{i}" for i in range(8)] + [f"XMM{i}" for i in range(8)]),
+        ("x64", [f"ST{i}" for i in range(8)] + [f"XMM{i}" for i in range(16)]),
+        ("arm", [f"D{i}" for i in range(32)]),
+        ("arm64", [f"V{i}" for i in range(32)]),
+        ("mips32", [f"F{i}" for i in range(32)]),
+        ("mips64", [f"F{i}" for i in range(32)]),
+        ("ppc32", [f"FPR{i}" for i in range(32)]),
+        ("ppc64", [f"FPR{i}" for i in range(32)]),
+    ],
+)
+def test_fregs_lists_every_register(arch: str, names: list[str]) -> None:
+    rows = fregs(Session(arch))
+    assert sorted(rows) == sorted(names)
+    assert all(set(cells[0]) <= set("0x") for cells in rows.values())
+
+
+@pytest.mark.parametrize("arch", ["x86", "x64"])
+def test_fregs_follows_the_x87_stack(arch: str) -> None:
+    session = Session(arch)
+    for line in ("fldpi", "fld1", "fchs"):
+        session.type(line)
+    rows = fregs(session)
+    assert rows["ST0"] == ["0xbfff8000000000000000", "-1", ""]
+    assert rows["ST1"] == ["0x4000c90fdaa22168c235", "3.141592653589793", ""]
+
+    session.type("fstp st(0)")
+    rows = fregs(session)
+    assert rows["ST0"][1] == "3.141592653589793"
+    assert rows["ST7"] == ["empty", "", ""]
+
+
+def test_fregs_shows_x87_infinity_and_nan(x64: Session) -> None:
+    for line in ("fld1", "fldz", "fdivp st(1), st(0)", "fldz", "fldz", "fdivp st(1), st(0)"):
+        assert "error" not in x64.type(line)
+    rows = fregs(x64)
+    assert rows["ST0"][1] == "nan"
+    assert rows["ST1"][1] == "inf"
+
+
+@pytest.mark.parametrize("arch", ["x86", "x64"])
+def test_fregs_shows_every_vector_lane(arch: str) -> None:
+    session = Session(arch)
+    stack = session.engine.arch_config.stack_base + _STACK_OFFSET
+    session.engine.write_memory(stack, struct.pack("<4f", 1.5, -2, 0, 0.1))
+    session.type("movups xmm3, [esp]" if arch == "x86" else "movups xmm3, [rsp]")
+    cells = fregs(session)["XMM3"]
+    assert cells[0] == "0x3dcccccd00000000c00000003fc00000"
+    assert cells[2] == "1.5, -2, 0, 0.1"
+
+
+def test_fregs_shows_both_halves_of_arm_registers() -> None:
+    session = Session("arm")
+    session.type("vmov.f32 s0, #1.5")
+    session.type("vmov.f32 s1, #3.0")
+    session.type("vmov.f64 d20, #0.25")
+    rows = fregs(session)
+    assert rows["D0"][0] == "0x404000003fc00000"
+    assert rows["D0"][2] == "1.5, 3"
+    assert rows["D20"][1] == "0.25"
+
+
+def test_fregs_on_arm64() -> None:
+    session = Session("arm64")
+    session.type("fmov d1, #1.5")
+    session.type("fmov v2.2d, #2.0")
+    rows = fregs(session)
+    assert rows["V1"][:2] == ["0x" + "0" * 16 + "3ff8000000000000", "1.5"]
+    assert rows["V2"][1] == "2, 2"
+
+
+@pytest.mark.parametrize("arch", ["mips32", "mips64"])
+def test_fregs_on_mips(arch: str) -> None:
+    session = Session(arch)
+    stack = session.engine.arch_config.stack_base + _STACK_OFFSET
+    session.engine.write_memory(stack, struct.pack(">df", -1.1, 2.5))
+    session.type("ldc1 $f2, 0($sp)")
+    session.type("lwc1 $f5, 8($sp)")
+    rows = fregs(session)
+    assert rows["F2"][1] == "-1.1"
+    assert rows["F5"][2] == "2.5"
+    if arch == "mips32":  # A double takes an even register and the next one
+        assert rows["F3"][:2] == ["0xbff19999", ""]
+
+
+@pytest.mark.parametrize("arch", ["ppc32", "ppc64"])
+def test_fregs_on_ppc(arch: str) -> None:
+    session = Session(arch)
+    stack = session.engine.arch_config.stack_base + _STACK_OFFSET
+    session.engine.write_memory(stack, struct.pack(">f", 2.5))
+    session.type("lfs 1, 0(1)")
+    # PPC keeps singles as doubles, so there is no float column
+    assert fregs(session)["FPR1"] == ["0x4004000000000000", "2.5"]
+
+
+@pytest.mark.parametrize("width", [80, 100, 120, 200])
+def test_fregs_never_splits_a_number(width: int) -> None:
+    """The longest numbers there are, in the widest registers with the longest name."""
+    raw = "0x" + "f" * 32
+    doubles = (-2.2250738585072014e-308, -1.7976931348623157e308)
+    floats = struct.unpack("<4f", struct.pack("<4f", *(-1.16638425e-07,) * 3, 0.1))
+    registers = [FloatRegister(f"xmm{i}", raw, doubles, floats) for i in (14, 15)]
+    output = render(width, "render_float_registers", "x64", registers)
+
+    assert max(map(len, output.splitlines())) <= width
+    numbers = re.findall(r"[^\s│,]+", output)
+    for text, count in {
+        raw[2:]: 2,
+        "-2.2250738585072014e-308": 2,
+        "-1.7976931348623157e+308": 2,
+        "-1.16638425e-07": 6,
+        "0.1": 2,
+    }.items():
+        assert [n.removeprefix("0x") for n in numbers].count(text) == count, text

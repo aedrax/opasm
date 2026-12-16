@@ -49,6 +49,7 @@ Changed values show up bold. The display adapts to your terminal height (registe
 ```
 arch [name]             switch or show architecture
 registers / reg         dump all registers
+fregs                   dump floating-point and vector registers
 memory <addr> [size]    hex dump
 disasm [addr] [count]   disassemble
 bp <addr>               set breakpoint
@@ -70,6 +71,8 @@ toggle_direct           direct execution mode
 reset                   wipe state
 quit / exit             done
 ```
+
+`fregs` shows each register in hex and as the doubles and floats it holds, lowest first, with zeros at the end left out.
 
 In files read by `load_asm`, `;` starts a comment and labels can be used as jump targets.
 
