@@ -14,7 +14,7 @@ Public classes:
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, NoReturn, Optional, Set, Tuple
 
 from capstone import CS_MODE_BIG_ENDIAN, CS_MODE_LITTLE_ENDIAN, Cs, CsInsn
 from keystone import (
@@ -805,21 +805,14 @@ class EngineManager:
             }
         )
 
-    def _handle_uc_error(self, exc: UcError, address: int) -> None:
+    def _handle_uc_error(self, exc: UcError, address: int) -> NoReturn:
         """Convert a UcError to the appropriate domain exception."""
-        msg = str(exc)
-        if "UNMAPPED" in msg.upper() or "READ" in msg.upper() or "WRITE" in msg.upper():
-            nearest_base, nearest_size = self._find_nearest_region(address)
-            raise MemoryAccessError(
-                f"Memory access error at 0x{address:x}: {exc}",
-                address=address,
-                nearest_base=nearest_base,
-                nearest_size=nearest_size,
-            ) from exc
-        # For other Unicorn errors, wrap as MemoryAccessError with context
+        msg = str(exc).upper()
+        is_access = any(word in msg for word in ("UNMAPPED", "READ", "WRITE"))
+        kind = "Memory access" if is_access else "Execution"
         nearest_base, nearest_size = self._find_nearest_region(address)
         raise MemoryAccessError(
-            f"Execution error at 0x{address:x}: {exc}",
+            f"{kind} error at 0x{address:x}: {exc}",
             address=address,
             nearest_base=nearest_base,
             nearest_size=nearest_size,
