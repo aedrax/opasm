@@ -1,4 +1,4 @@
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 
 use opasm::error::{Error, Result};
@@ -25,12 +25,14 @@ fn run(session: Session) -> Result<()> {
 
 /// Execute commands from a file or pipe and print plain text.
 fn run_script(mut session: Session, input: impl BufRead) -> Result<()> {
-    for line in input.lines().map_while(io::Result::ok) {
-        let (status, output) = session.exec(&line);
-        for line in output {
-            println!("{line}");
-        }
-        if status == Status::Quit {
+    let mut stdout = io::stdout().lock();
+    for line in input.split(b'\n').map_while(io::Result::ok) {
+        let (status, output) = session.exec(&String::from_utf8_lossy(&line));
+        let written = output
+            .iter()
+            .try_for_each(|line| writeln!(stdout, "{line}"));
+        // Nothing can be written once the reader, such as "head", is done
+        if status == Status::Quit || written.is_err() {
             break;
         }
     }
