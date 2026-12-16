@@ -25,6 +25,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from opasm import __version__
 from opasm.dispatcher import CommandEntry
 from opasm.engine import (
     CodeSnapshot,
@@ -98,7 +99,7 @@ class DisplayRenderer:
             arch_name: Name of the current architecture (e.g., "x64").
         """
         banner_panel = Panel.fit(
-            "[bold cyan]Opasm Assembly REPL v1.2[/bold cyan]\n"
+            f"[bold cyan]Opasm Assembly REPL v{__version__}[/bold cyan]\n"
             "[dim]Powered by Capstone & Unicorn[/dim]",
             border_style="cyan",
             padding=(1, 2),
