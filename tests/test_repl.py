@@ -1,6 +1,7 @@
 """End-to-end tests that type commands into a real OpasmREPL."""
 
 import json
+import struct
 from io import StringIO
 from pathlib import Path
 from typing import Any
@@ -551,3 +552,32 @@ def test_last_instruction_in_a_region_can_be_used(x64: Session) -> None:
 def test_set_reg_shows_the_stored_value(x64: Session) -> None:
     assert "RAX = 0xffffffffffffffff" in x64.type("set_reg rax -1")
     assert "EBX = 0x2\n" in x64.type("set_reg ebx 0x100000002")
+
+
+# ---------------------------------------------------------------------------
+# PPC floating point
+# ---------------------------------------------------------------------------
+
+
+def double_bits(value: float) -> int:
+    return int.from_bytes(struct.pack(">d", value), "big")
+
+
+@pytest.mark.parametrize("arch", ["ppc32", "ppc64"])
+def test_ppc_floating_point(arch: str) -> None:
+    session = Session(arch)
+    session.type(f"set_reg fpr2 {double_bits(1.5)}")
+    session.type(f"set_reg fpr3 {double_bits(2.25)}")
+    for line in ("fadd 1, 2, 3", "stfd 1, 0(1)", "lfd 4, 0(1)", "fcmpu 0, 4, 2"):
+        assert "error" not in session.type(line)
+    assert session.reg("fpr4") == double_bits(3.75)
+    assert flags_set(session) == {"GT"}
+
+
+@pytest.mark.parametrize("arch", ["ppc32", "ppc64"])
+def test_ppc_floating_point_survives_faults_and_reset(arch: str) -> None:
+    session = Session(arch)
+    assert "error" in session.type("lwz 3, 0(0)")
+    assert "error" not in session.type("fadd 1, 2, 3")
+    session.type("reset")
+    assert "error" not in session.type("fadd 1, 2, 3")
