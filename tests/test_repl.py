@@ -546,3 +546,8 @@ def test_last_instruction_in_a_region_can_be_used(x64: Session) -> None:
     assert entries[-1].address == 0x4FFFFF
     assert "error" not in x64.type("run 1")
     assert "error: Cannot read" in x64.type("step")
+
+
+def test_set_reg_shows_the_stored_value(x64: Session) -> None:
+    assert "RAX = 0xffffffffffffffff" in x64.type("set_reg rax -1")
+    assert "EBX = 0x2\n" in x64.type("set_reg ebx 0x100000002")

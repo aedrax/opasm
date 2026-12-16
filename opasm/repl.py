@@ -442,6 +442,8 @@ class OpasmREPL:
             self._engine.write_register(reg_name, value)
         except KeyError as exc:
             raise OpasmError(exc.args[0]) from exc
+        # Read it back, because the register may be narrower than the value
+        value = self._engine.read_register(reg_name)
         self._display.print_info(f"Set {reg_name.upper()} = 0x{value:x}")
 
     def _cmd_set_mem(self, context: CommandContext, args: List[str]) -> None:
