@@ -706,7 +706,7 @@ class OpasmREPL:
         expression = " ".join(args)
         # Build register dict for the calculator
         registers: dict[str, int] = {}
-        for reg_name in self._engine.arch_config.registers:
+        for reg_name in self._engine.arch_config.register_ids:
             try:
                 registers[reg_name] = self._engine.read_register(reg_name)
             except (KeyError, Exception):

@@ -355,12 +355,12 @@ class EngineManager:
             KeyError: If the register name is not valid for this architecture.
         """
         reg_name = name.lower()
-        if reg_name not in self._arch_config.registers:
+        if reg_name not in self._arch_config.register_ids:
             raise KeyError(
                 f"Unknown register '{name}' for architecture "
                 f"'{self._arch_config.name}'"
             )
-        reg_id = self._arch_config.registers[reg_name]
+        reg_id = self._arch_config.register_ids[reg_name]
         return self._uc.reg_read(reg_id)
 
     def write_register(self, name: str, value: int) -> None:
@@ -374,12 +374,12 @@ class EngineManager:
             KeyError: If the register name is not valid for this architecture.
         """
         reg_name = name.lower()
-        if reg_name not in self._arch_config.registers:
+        if reg_name not in self._arch_config.register_ids:
             raise KeyError(
                 f"Unknown register '{name}' for architecture "
                 f"'{self._arch_config.name}'"
             )
-        reg_id = self._arch_config.registers[reg_name]
+        reg_id = self._arch_config.register_ids[reg_name]
         self._uc.reg_write(reg_id, value)
 
     # ------------------------------------------------------------------

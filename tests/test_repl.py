@@ -393,3 +393,30 @@ def test_flags_are_shown_after_each_instruction() -> None:
     output = session.type("xor eax, eax")
     assert "Flags (RFLAGS) = 0x46" in output
     assert "Zero" in output
+
+
+# ---------------------------------------------------------------------------
+# MIPS register names
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("arch", ["mips32", "mips64"])
+def test_mips_registers_answer_to_both_names(arch: str) -> None:
+    session = Session(arch)
+    session.type("set_reg v0 0x12")
+    session.type("set_reg R3 0x34")
+    assert (session.reg("r2"), session.reg("v1")) == (0x12, 0x34)
+    assert "0x46" in session.type("? $v0 + $r3")
+    assert "error" not in session.type("? $CP0_STATUS")
+
+
+def test_mips_state_file_keeps_every_register(tmp_path: Path) -> None:
+    session = Session("mips32")
+    session.type("addiu $v0, $zero, 5")
+    before = session.engine.get_register_snapshot().registers
+    session.type(f"save {tmp_path}/state.json")
+    assert json.loads((tmp_path / "state.json").read_text())["registers"] == before
+
+    session.type("arch x64")
+    session.type(f"load {tmp_path}/state.json")
+    assert session.engine.get_register_snapshot().registers == before

@@ -15,7 +15,9 @@ Public functions:
     list_architectures - Return a sorted list of supported architecture names.
 """
 
+import re
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Dict, List
 
 from capstone import (
@@ -305,6 +307,19 @@ class ArchConfig:
     data_base: int
     word_size: int
     flat_memory: bool = False
+
+    @cached_property
+    def register_ids(self) -> Dict[str, int]:
+        """Every name a user may type for a register, in lowercase.
+
+        Names like "r2 (v0)" can also be given as "r2" or "v0".
+        """
+        ids: Dict[str, int] = {}
+        for name, reg_id in self.registers.items():
+            name = name.lower()
+            for alias in (name, *re.findall(r"\w+", name)):
+                ids[alias] = reg_id
+        return ids
 
 
 # ---------------------------------------------------------------------------
