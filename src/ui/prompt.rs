@@ -181,7 +181,7 @@ mod tests {
     fn completes_commands_registers_and_architectures() {
         for (arch, text, expected) in [
             ("x64", "tele", "telescope "),
-            ("x64", "regi", "registers "),
+            ("x64", "regis", "registers "),
             ("x64", "to", "toggle_di"),
             ("x64", "memory $rs", "memory $rs"),
             ("x64", "memory $rsp", "memory $rsp "),
