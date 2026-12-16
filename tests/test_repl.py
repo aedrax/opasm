@@ -766,3 +766,23 @@ def test_memory_dump_is_shown_in_full(address: int, width: int) -> None:
         chunk = data[i : i + step]
         pattern = rf"0x{address + i:08x}:\s*│\s*{chunk.hex(' ')}\s*│\s*"
         assert re.search(pattern + re.escape(f"|{chunk.decode()}|"), output)
+
+
+@pytest.mark.parametrize("value", [1, 0xFEDCBA98, 0xFEDCBA9876543210])
+@pytest.mark.parametrize("width", [80, 100, 200])
+def test_calculator_values_are_shown_in_full(value: int, width: int) -> None:
+    output = render(width, "render_calculation", value, "x", 8)
+    for text in (str(value), hex(value), oct(value), bin(value)):
+        assert re.search(rf"│\s*{text}\s*│", output), text
+
+
+def test_calculator_wraps_values_wider_than_the_terminal() -> None:
+    value = 0xFEDCBA9876543210
+    output = render(60, "render_calculation", value, "x", 8)
+    assert bin(value) in re.sub(r"[\s│]", "", output)
+
+
+def test_bit_breakdown_lists_every_bit() -> None:
+    output = render(80, "render_calculation", 0xFFFFFFFF, "x", 8)
+    assert [int(n) for n in re.findall(r"2\^(\d+)", output)] == list(range(32))
+    assert [int(n) for n in re.findall(r"bit(\d+)", output)] == list(range(32))

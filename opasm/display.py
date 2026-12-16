@@ -409,12 +409,6 @@ class DisplayRenderer:
             expression: The original expression string.
             word_size: Architecture word size in bytes (4 or 8).
         """
-        table = Table(title=f"Calculator: {escape(expression)}", box=box.ROUNDED)
-        table.add_column("Format", style="cyan", min_width=12)
-        table.add_column("Value", style="yellow", min_width=20)
-        table.add_column("Format", style="cyan", min_width=12)
-        table.add_column("Value", style="yellow", min_width=20)
-
         # Format in various representations
         hex_val = f"0x{result:x}" if result >= 0 else f"-0x{abs(result):x}"
         decimal_val = str(result)
@@ -446,22 +440,29 @@ class DisplayRenderer:
             else:
                 ascii_val = f"'\\x{result:02x}'"
 
-        # Add rows to table
-        table.add_row("Decimal", decimal_val, "Hexadecimal", hex_val)
-
+        rows = [("Decimal", decimal_val), ("Hexadecimal", hex_val)]
         if result != unsigned_val:
-            binary_display = (
-                binary_val[:50] + "..." if len(binary_val) > 50 else binary_val
-            )
-            table.add_row("Unsigned", str(unsigned_val), "Binary", binary_display)
+            rows.append(("Unsigned", str(unsigned_val)))
         else:
-            binary_display = (
-                binary_val[:50] + "..." if len(binary_val) > 50 else binary_val
-            )
-            table.add_row("Octal", octal_val, "Binary", binary_display)
-
+            rows.append(("Octal", octal_val))
+        rows.append(("Binary", binary_val))
         if ascii_val:
-            table.add_row("ASCII", ascii_val, "", "")
+            rows.append(("ASCII", ascii_val))
+
+        # Two formats side by side if they fit, otherwise one per line
+        for groups in (2, 1):
+            table = Table(
+                title=f"Calculator: {escape(expression)}",
+                box=box.ROUNDED,
+                padding=(0, groups - 1),
+            )
+            for _ in range(groups):
+                table.add_column("Format", style="cyan")
+                table.add_column("Value", style="yellow", overflow="fold")
+            for i in range(0, len(rows), groups):
+                table.add_row(*(cell for row in rows[i : i + groups] for cell in row))
+            if self._fits(table):
+                break
 
         self._console.print(table)
 
@@ -543,8 +544,8 @@ class DisplayRenderer:
             value: The integer value to break down into bits.
         """
         table = Table(title="Bit Breakdown", box=box.ROUNDED, show_header=False)
-        table.add_column("", style="cyan", min_width=8)
-        table.add_column("", style="yellow", min_width=50)
+        table.add_column("", style="cyan")
+        table.add_column("", style="yellow")
 
         set_bits: List[int] = []
         for i in range(32):
@@ -553,13 +554,9 @@ class DisplayRenderer:
 
         if set_bits:
             bits_str = " + ".join([f"2^{bit}" for bit in set_bits])
-            if len(bits_str) > 100:
-                bits_str = bits_str[:100] + "..."
             table.add_row("Powers", bits_str)
 
             positions_str = " + ".join([f"bit{bit}" for bit in set_bits])
-            if len(positions_str) > 100:
-                positions_str = positions_str[:100] + "..."
             table.add_row("Positions", positions_str)
 
         self._console.print(table)
