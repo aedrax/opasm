@@ -112,6 +112,7 @@ TWO_MOVES = {
     "mips32": ("addiu $v0, $zero, 1", "addiu $v1, $zero, 2", "r2 (v0)", "r3 (v1)"),
     "mips64": ("addiu $v0, $zero, 1", "addiu $v1, $zero, 2", "r2 (v0)", "r3 (v1)"),
     "ppc32": ("li 3, 1", "li 4, 2", "r3", "r4"),
+    "ppc64": ("li 3, 1", "li 4, 2", "r3", "r4"),
 }
 
 
@@ -130,7 +131,7 @@ def load(session: Session, *lines: str) -> None:
         address += len(code)
 
 
-@pytest.mark.parametrize("arch", sorted(TWO_MOVES))
+@pytest.mark.parametrize("arch", sorted(ARCHITECTURES))
 def test_typed_instructions_run_and_advance(arch: str) -> None:
     first, second, reg1, reg2 = TWO_MOVES[arch]
     session = Session(arch)
@@ -144,7 +145,7 @@ def test_typed_instructions_run_and_advance(arch: str) -> None:
     assert (session.reg(reg1), session.reg(reg2)) == (1, 2)
 
 
-@pytest.mark.parametrize("arch", sorted(TWO_MOVES))
+@pytest.mark.parametrize("arch", sorted(ARCHITECTURES))
 def test_step_runs_loaded_instructions_in_turn(arch: str) -> None:
     first, second, reg1, reg2 = TWO_MOVES[arch]
     session = Session(arch)
@@ -156,7 +157,7 @@ def test_step_runs_loaded_instructions_in_turn(arch: str) -> None:
     assert (session.reg(reg1), session.reg(reg2)) == (1, 2)
 
 
-@pytest.mark.parametrize("arch", sorted(TWO_MOVES))
+@pytest.mark.parametrize("arch", sorted(ARCHITECTURES))
 def test_step_stops_at_the_jump_target(arch: str) -> None:
     session = Session(arch)
     target = session.engine.arch_config.code_base + 0x40
@@ -223,7 +224,7 @@ def test_direct_mode_keeps_ip_even_for_jumps(x64: Session) -> None:
     assert (x64.reg("rip"), x64.reg("rax")) == (0x400000, 7)
 
 
-@pytest.mark.parametrize("arch", sorted(TWO_MOVES))
+@pytest.mark.parametrize("arch", sorted(ARCHITECTURES))
 def test_rewritten_code_is_not_run_from_cache(arch: str) -> None:
     first, second, reg1, reg2 = TWO_MOVES[arch]
     session = Session(arch)
@@ -239,3 +240,44 @@ def test_patching_part_of_an_instruction_takes_effect(x64: Session) -> None:
     x64.type("set_reg rip 0x400000")
     x64.type("step")
     assert x64.reg("rax") == 9
+
+
+# ---------------------------------------------------------------------------
+# Every architecture can use its stack
+# ---------------------------------------------------------------------------
+
+STORE_AND_LOAD = {
+    "x86": ("mov eax, 5", "push eax", "pop ebx", "ebx"),
+    "x64": ("mov rax, 5", "push rax", "pop rbx", "rbx"),
+    "arm": ("mov r0, #5", "push {r0}", "pop {r1}", "r1"),
+    "arm64": ("mov x0, #5", "str x0, [sp, #-16]!", "ldr x1, [sp], #16", "x1"),
+    "mips32": ("addiu $v0, $zero, 5", "sw $v0, 0($sp)", "lw $v1, 0($sp)", "r3 (v1)"),
+    "mips64": ("daddiu $v0, $zero, 5", "sd $v0, 0($sp)", "ld $v1, 0($sp)", "r3 (v1)"),
+    "ppc32": ("li 3, 5", "stw 3, 0(1)", "lwz 4, 0(1)", "r4"),
+    "ppc64": ("li 3, 5", "std 3, 0(1)", "ld 4, 0(1)", "r4"),
+}
+
+
+@pytest.mark.parametrize("arch", sorted(ARCHITECTURES))
+def test_stack_store_and_load(arch: str) -> None:
+    *lines, register = STORE_AND_LOAD[arch]
+    session = Session(arch)
+    for line in lines:
+        assert "error" not in session.type(line)
+    assert session.reg(register) == 5
+
+
+def test_ppc64_runs_64_bit_instructions() -> None:
+    session = Session("ppc64")
+    for line in (
+        "li 3, 5",
+        "sldi 4, 3, 32",
+        "mulld 5, 4, 3",
+        "divd 6, 5, 3",
+        "bl 0x10000040",
+        "mflr 7",
+    ):
+        assert "error" not in session.type(line)
+    assert session.reg("r4") == session.reg("r6") == 5 << 32
+    assert session.reg("r5") == 25 << 32
+    assert session.reg("r7") == 0x10000014

@@ -18,7 +18,13 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from capstone import CS_MODE_BIG_ENDIAN, CS_MODE_LITTLE_ENDIAN, Cs, CsInsn
 from keystone import KS_MODE_BIG_ENDIAN, KS_MODE_LITTLE_ENDIAN, Ks, KsError
-from unicorn import UC_MODE_BIG_ENDIAN, UC_MODE_LITTLE_ENDIAN, Uc, UcError
+from unicorn import (
+    UC_MODE_BIG_ENDIAN,
+    UC_MODE_LITTLE_ENDIAN,
+    UC_TLB_VIRTUAL,
+    Uc,
+    UcError,
+)
 
 from opasm.architectures import ArchConfig
 from opasm.exceptions import AssemblyError, EngineInitError, MemoryAccessError
@@ -636,6 +642,8 @@ class EngineManager:
         # Unicorn
         try:
             self._uc = Uc(config.uc_arch, config.uc_mode | uc_endian)
+            if config.flat_memory:
+                self._uc.ctl_set_tlb_mode(UC_TLB_VIRTUAL)
         except (UcError, Exception) as exc:
             raise EngineInitError(
                 f"Failed to initialize Unicorn for {config.name}: {exc}",

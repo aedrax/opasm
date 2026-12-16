@@ -284,6 +284,9 @@ class ArchConfig:
         code_base: Base address for the code memory region.
         data_base: Base address for the data memory region.
         word_size: Architecture word size in bytes (4 or 8).
+        flat_memory: True to skip address translation in the emulator, so every
+            mapped address is usable as is. Without it, MIPS cannot reach its
+            stack and PPC64 cannot even fetch its first instruction.
     """
 
     name: str
@@ -301,6 +304,7 @@ class ArchConfig:
     code_base: int
     data_base: int
     word_size: int
+    flat_memory: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -608,6 +612,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         code_base=0x400000,
         data_base=0x10000000,
         word_size=4,
+        flat_memory=True,
     ),
     "mips64": ArchConfig(
         name="mips64",
@@ -625,6 +630,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         code_base=0x400000,
         data_base=0x10000000,
         word_size=8,
+        flat_memory=True,
     ),
     "ppc32": ArchConfig(
         name="ppc32",
@@ -659,6 +665,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         code_base=0x10000000,
         data_base=0x20000000,
         word_size=8,
+        flat_memory=True,
     ),
 }
 """Dict mapping architecture name strings to their ArchConfig instances."""
