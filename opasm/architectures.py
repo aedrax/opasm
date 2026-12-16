@@ -16,7 +16,7 @@ Public functions:
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Dict, List
 
@@ -98,7 +98,9 @@ from unicorn.arm64_const import (
     UC_ARM64_REG_X30,
 )
 from unicorn.arm_const import (
+    UC_ARM_REG_C1_C0_2,
     UC_ARM_REG_CPSR,
+    UC_ARM_REG_FPEXC,
     UC_ARM_REG_LR,
     UC_ARM_REG_PC,
     UC_ARM_REG_R0,
@@ -220,6 +222,7 @@ from unicorn.ppc_const import (
     UC_PPC_REG_FPR30,
     UC_PPC_REG_FPR31,
     UC_PPC_REG_LR,
+    UC_PPC_REG_MSR,
     UC_PPC_REG_PC,
     UC_PPC_REG_XER,
 )
@@ -289,6 +292,8 @@ class ArchConfig:
         flat_memory: True to skip address translation in the emulator, so every
             mapped address is usable as is. Without it, MIPS cannot reach its
             stack and PPC64 cannot even fetch its first instruction.
+        startup_bits: Bits to switch on in registers at startup, in order. Real
+            CPUs start with floating point off and leave this to the system.
     """
 
     name: str
@@ -307,6 +312,7 @@ class ArchConfig:
     data_base: int
     word_size: int
     flat_memory: bool = False
+    startup_bits: Dict[int, int] = field(default_factory=dict)
 
     @cached_property
     def register_ids(self) -> Dict[str, int]:
@@ -398,6 +404,9 @@ _PPC_BASE_REGISTERS: Dict[str, int] = {
     "cr": UC_PPC_REG_CR,
 }
 """Shared register-name-to-constant mapping for PPC32 and PPC64 architectures."""
+
+# Floating point, AltiVec and VSX. PPC32 has no VSX and ignores that bit.
+_PPC_STARTUP_BITS: Dict[int, int] = {UC_PPC_REG_MSR: 1 << 13 | 1 << 25 | 1 << 23}
 
 _MIPS_BASE_REGISTERS: Dict[str, int] = {
     "CP0_STATUS": UC_MIPS_REG_CP0_STATUS,
@@ -558,6 +567,10 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         code_base=0x10000,
         data_base=0x20000000,
         word_size=4,
+        startup_bits={
+            UC_ARM_REG_C1_C0_2: 0xF << 20,  # Allow access to the unit
+            UC_ARM_REG_FPEXC: 1 << 30,  # Switch it on
+        },
     ),
     "arm64": ArchConfig(
         name="arm64",
@@ -646,6 +659,8 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         data_base=0x10000000,
         word_size=8,
         flat_memory=True,
+        # 64-bit mode, so odd-numbered registers can hold doubles too
+        startup_bits={UC_MIPS_REG_CP0_STATUS: 1 << 26},
     ),
     "ppc32": ArchConfig(
         name="ppc32",
@@ -663,6 +678,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         code_base=0x10000000,
         data_base=0x20000000,
         word_size=4,
+        startup_bits=_PPC_STARTUP_BITS,
     ),
     "ppc64": ArchConfig(
         name="ppc64",
@@ -681,6 +697,7 @@ ARCHITECTURES: Dict[str, ArchConfig] = {
         data_base=0x20000000,
         word_size=8,
         flat_memory=True,
+        startup_bits=_PPC_STARTUP_BITS,
     ),
 }
 """Dict mapping architecture name strings to their ArchConfig instances."""

@@ -26,14 +26,12 @@ from keystone import (
 )
 from unicorn import (
     UC_ARCH_MIPS,
-    UC_ARCH_PPC,
     UC_MODE_BIG_ENDIAN,
     UC_MODE_LITTLE_ENDIAN,
     UC_TLB_VIRTUAL,
     Uc,
     UcError,
 )
-from unicorn.ppc_const import UC_PPC_REG_MSR
 
 from opasm.architectures import ArchConfig
 from opasm.exceptions import AssemblyError, EngineInitError, MemoryAccessError
@@ -124,8 +122,6 @@ _REGION_SIZE = 0x100000  # 1 MB per region
 _STACK_OFFSET = 0x80000  # Initial SP offset within the stack region
 _DIRECT_EXEC_ADDR = 0x50000000  # Temporary address for direct execution
 _DIRECT_EXEC_SIZE = 0x1000  # 4 KB for direct execution buffer
-
-_PPC_MSR_FP = 1 << 13  # "Floating point available" bit
 
 # x86 string instructions that repeat, as Capstone prints them ("rep stosb").
 _REP_STRING = re.compile(r"rep\w* (movs|stos|lods|cmps|scas|ins|outs)")
@@ -727,10 +723,8 @@ class EngineManager:
             self._arch_config.stack_pointer_register,
             self._arch_config.stack_base + _STACK_OFFSET,
         )
-        if self._arch_config.uc_arch == UC_ARCH_PPC:
-            # Floating-point instructions fault until this is switched on
-            msr = self._uc.reg_read(UC_PPC_REG_MSR)
-            self._uc.reg_write(UC_PPC_REG_MSR, msr | _PPC_MSR_FP)
+        for reg_id, bits in self._arch_config.startup_bits.items():
+            self._uc.reg_write(reg_id, self._uc.reg_read(reg_id) | bits)
 
     def _decode(self, address: int) -> CsInsn:
         """Disassemble the single instruction at an address."""

@@ -12,6 +12,7 @@ from rich.console import Console
 
 from opasm.architectures import ARCHITECTURES
 from opasm.display import DisplayRenderer
+from opasm.engine import _STACK_OFFSET
 from opasm.repl import OpasmREPL
 
 
@@ -618,3 +619,127 @@ def test_x64_keeps_three_register_columns_at_80_wide(x64: Session) -> None:
     snapshot = x64.engine.get_register_snapshot()
     DisplayRenderer(Console(file=out, width=80)).render_registers(snapshot, compact=True)
     assert any(line.count("0x") == 3 for line in out.getvalue().splitlines())
+
+
+# ---------------------------------------------------------------------------
+# Floating-point and vector units are switched on
+# ---------------------------------------------------------------------------
+
+# Each program loads two values from the stack and stores their sum after them
+DOUBLE_SUMS = {
+    "x86": [
+        "fld qword ptr [esp]",
+        "fadd qword ptr [esp+8]",
+        "fstp qword ptr [esp+16]",
+    ],
+    "x64": [
+        "movsd xmm0, [rsp]",
+        "addsd xmm0, [rsp+8]",
+        "movsd [rsp+16], xmm0",
+    ],
+    "arm": [
+        "vldr d1, [sp]",
+        "vldr d2, [sp, #8]",
+        "vadd.f64 d0, d1, d2",
+        "vstr d0, [sp, #16]",
+    ],
+    "arm64": [
+        "ldr d1, [sp]",
+        "ldr d2, [sp, #8]",
+        "fadd d0, d1, d2",
+        "str d0, [sp, #16]",
+    ],
+    "mips32": [
+        "ldc1 $f2, 0($sp)",
+        "ldc1 $f4, 8($sp)",
+        "add.d $f0, $f2, $f4",
+        "sdc1 $f0, 16($sp)",
+    ],
+    # Odd registers only hold doubles in 64-bit mode
+    "mips64": [
+        "ldc1 $f1, 0($sp)",
+        "ldc1 $f2, 8($sp)",
+        "add.d $f3, $f1, $f2",
+        "sdc1 $f3, 16($sp)",
+    ],
+    "ppc32": [
+        "lfd 1, 0(1)",
+        "lfd 2, 8(1)",
+        "fadd 3, 1, 2",
+        "stfd 3, 16(1)",
+    ],
+    "ppc64": [
+        "lfd 1, 0(1)",
+        "lfd 2, 8(1)",
+        "xsadddp 3, 1, 2",
+        "stfd 3, 16(1)",
+    ],
+}
+PPC_VECTOR_SUM = [
+    "li 5, 16",
+    "li 6, 32",
+    "lvx 1, 0, 1",
+    "lvx 2, 5, 1",
+    "vadduwm 3, 1, 2",
+    "stvx 3, 6, 1",
+]
+VECTOR_SUMS = {
+    "x86": [
+        "movups xmm0, [esp]",
+        "movups xmm1, [esp+16]",
+        "paddd xmm0, xmm1",
+        "movups [esp+32], xmm0",
+    ],
+    "x64": [
+        "movups xmm0, [rsp]",
+        "movups xmm1, [rsp+16]",
+        "paddd xmm0, xmm1",
+        "movups [rsp+32], xmm0",
+    ],
+    "arm": [
+        "vldmia sp, {d0, d1, d2, d3}",
+        "vadd.i32 q2, q0, q1",
+        "add r0, sp, #32",
+        "vstmia r0, {d4, d5}",
+    ],
+    "arm64": [
+        "ldp q0, q1, [sp]",
+        "add v2.4s, v0.4s, v1.4s",
+        "str q2, [sp, #32]",
+    ],
+    "ppc32": PPC_VECTOR_SUM,
+    "ppc64": PPC_VECTOR_SUM,
+}
+
+
+def run_on_stack(arch: str, program: list[str], layout: str, *values: Any) -> Any:
+    """Put values on the stack, run the program, and read what it stored after them."""
+    session = Session(arch)
+    config = session.engine.arch_config
+    endian = "<" if config.is_little_endian else ">"
+    stack = config.stack_base + _STACK_OFFSET
+    data = struct.pack(endian + layout * 2, *values)
+    session.engine.write_memory(stack, data)
+    for line in program:
+        assert "error" not in session.type(line)
+    result = session.engine.read_memory(stack + len(data), struct.calcsize(layout))
+    return struct.unpack(endian + layout, result)
+
+
+@pytest.mark.parametrize("arch", sorted(ARCHITECTURES))
+def test_floating_point_add(arch: str) -> None:
+    assert run_on_stack(arch, DOUBLE_SUMS[arch], "d", 1.5, 2.25) == (3.75,)
+
+
+@pytest.mark.parametrize("arch", sorted(VECTOR_SUMS))
+def test_vector_add(arch: str) -> None:
+    result = run_on_stack(arch, VECTOR_SUMS[arch], "4I", 1, 2, 3, 4, 10, 20, 30, 40)
+    assert result == (11, 22, 33, 44)
+
+
+def test_arm_floating_point_survives_faults_and_reset() -> None:
+    session = Session("arm")
+    assert "error" in session.type("mov r0, #0; ldr r0, [r0]")
+    assert "error" not in session.type("vadd.f64 d0, d1, d2")
+    session.type("reset")
+    assert "error" not in session.type("vadd.f64 d0, d1, d2")
