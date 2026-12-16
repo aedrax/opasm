@@ -1,6 +1,7 @@
 """Unit tests for import isolation, type checking, and circular import detection."""
 
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,11 +18,8 @@ OPASM_MODULES = [
     "opasm.repl",
 ]
 
-# Path to the Python interpreter in the virtual environment.
-PYTHON = str(Path(__file__).resolve().parents[1] / ".venv" / "bin" / "python")
-
-# Path to the mypy binary in the virtual environment.
-MYPY = str(Path(__file__).resolve().parents[1] / ".venv" / "bin" / "mypy")
+# The interpreter running the tests, whatever environment it lives in.
+PYTHON = sys.executable
 
 # Root of the project (where the opasm/ package lives).
 PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
@@ -123,7 +121,9 @@ class TestTypeChecking:
         """
         result = subprocess.run(
             [
-                MYPY,
+                PYTHON,
+                "-m",
+                "mypy",
                 "--strict",
                 "--ignore-missing-imports",
                 "opasm/",
