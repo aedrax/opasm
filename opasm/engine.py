@@ -183,6 +183,15 @@ class EngineManager:
         """Return the current set of breakpoint addresses."""
         return set(self._breakpoints)
 
+    @property
+    def instruction_pointer(self) -> int:
+        """The address of the next instruction to execute."""
+        return self._uc.reg_read(self._arch_config.instruction_pointer_register)
+
+    @instruction_pointer.setter
+    def instruction_pointer(self, address: int) -> None:
+        self._uc.reg_write(self._arch_config.instruction_pointer_register, address)
+
     # ------------------------------------------------------------------
     # Initialization and lifecycle
     # ------------------------------------------------------------------
@@ -286,7 +295,7 @@ class EngineManager:
             machine_code = self.assemble(instruction, _DIRECT_EXEC_ADDR)
             self._execute_direct(instruction, machine_code)
         else:
-            machine_code = self.assemble(instruction, self._read_ip())
+            machine_code = self.assemble(instruction, self.instruction_pointer)
             self._execute_from_memory(instruction, machine_code)
 
     # ------------------------------------------------------------------
@@ -300,11 +309,14 @@ class EngineManager:
             MemoryAccessError: If the IP points to unmapped memory.
             AssemblyError: If no valid instruction is found at the current IP.
         """
-        current_ip = self._read_ip()
+        current_ip = self.instruction_pointer
         self._emulate_one(current_ip, self._decode(current_ip))
 
     def run(self, count: int = 10) -> int:
         """Execute up to *count* instructions, stopping at breakpoints.
+
+        A breakpoint on the starting address is ignored, so that running again
+        continues from the breakpoint that stopped the previous run.
 
         Parameters:
             count: Maximum number of instructions to execute.
@@ -319,7 +331,7 @@ class EngineManager:
         executed = 0
 
         for _ in range(count):
-            if self._read_ip() in self._breakpoints:
+            if executed and self.instruction_pointer in self._breakpoints:
                 break
             self.step()
             executed += 1
@@ -494,8 +506,7 @@ class EngineManager:
         Returns:
             A CodeSnapshot with disassembled instructions and the current IP.
         """
-        ip_reg = self._arch_config.instruction_pointer_register
-        current_ip = self._uc.reg_read(ip_reg)
+        current_ip = self.instruction_pointer
 
         # Try scanning backwards for context
         scan_back = 64
@@ -692,18 +703,11 @@ class EngineManager:
 
     def _init_registers(self) -> None:
         """Set IP to code_base and SP to stack_base + offset."""
-        self._uc.reg_write(
-            self._arch_config.instruction_pointer_register,
-            self._arch_config.code_base,
-        )
+        self.instruction_pointer = self._arch_config.code_base
         self._uc.reg_write(
             self._arch_config.stack_pointer_register,
             self._arch_config.stack_base + _STACK_OFFSET,
         )
-
-    def _read_ip(self) -> int:
-        """Return the current instruction pointer."""
-        return self._uc.reg_read(self._arch_config.instruction_pointer_register)
 
     def _decode(self, address: int) -> CsInsn:
         """Disassemble the single instruction at an address."""
@@ -743,7 +747,7 @@ class EngineManager:
         insns = {insn.address: insn for insn in self._cs.disasm(machine_code, address)}
         self._emulate_one(address, insns.get(address))
         if len(insns) > 1:
-            while address <= (ip := self._read_ip()) < address + len(machine_code):
+            while address <= (ip := self.instruction_pointer) < address + len(machine_code):
                 self._emulate_one(ip, insns.get(ip))
 
     def _execute_direct(self, instruction: str, machine_code: bytes) -> None:
@@ -759,14 +763,13 @@ class EngineManager:
 
         # Write and execute
         self.write_memory(_DIRECT_EXEC_ADDR, machine_code)
-        ip_reg = self._arch_config.instruction_pointer_register
-        original_ip = self._uc.reg_read(ip_reg)
+        original_ip = self.instruction_pointer
 
         try:
             self._emulate_line(_DIRECT_EXEC_ADDR, machine_code)
         finally:
             # Direct mode doesn't advance IP
-            self._uc.reg_write(ip_reg, original_ip)
+            self.instruction_pointer = original_ip
 
         self._code_history.append(
             {
@@ -779,7 +782,7 @@ class EngineManager:
 
     def _execute_from_memory(self, instruction: str, machine_code: bytes) -> None:
         """Execute machine code from the code region (normal mode)."""
-        current_ip = self._read_ip()
+        current_ip = self.instruction_pointer
 
         self.write_memory(current_ip, machine_code)
         self._emulate_line(current_ip, machine_code)

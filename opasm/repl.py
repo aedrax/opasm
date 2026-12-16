@@ -520,6 +520,9 @@ class OpasmREPL:
         self._previous_state = self._state_mgr.capture()
         executed = self._engine.run(count)
         self._display.print_info(f"Executed {executed} instructions")
+        current_ip = self._engine.instruction_pointer
+        if executed and current_ip in self._engine.breakpoints:
+            self._display.print_info(f"Hit breakpoint at 0x{current_ip:x}")
         self._display_auto_panels()
 
     def _cmd_save(self, context: CommandContext, args: List[str]) -> None:

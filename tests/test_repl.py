@@ -117,12 +117,6 @@ TWO_MOVES = {
 }
 
 
-def ip_of(session: Session) -> int:
-    return session.engine._uc.reg_read(
-        session.engine.arch_config.instruction_pointer_register
-    )
-
-
 def load(session: Session, *lines: str) -> None:
     """Write assembled lines to the code region without running them."""
     address = session.engine.arch_config.code_base
@@ -136,13 +130,13 @@ def load(session: Session, *lines: str) -> None:
 def test_typed_instructions_run_and_advance(arch: str) -> None:
     first, second, reg1, reg2 = TWO_MOVES[arch]
     session = Session(arch)
-    start = ip_of(session)
+    start = session.engine.instruction_pointer
 
     session.type(first)
-    middle = ip_of(session)
+    middle = session.engine.instruction_pointer
     session.type(second)
 
-    assert start < middle < ip_of(session)
+    assert start < middle < session.engine.instruction_pointer
     assert (session.reg(reg1), session.reg(reg2)) == (1, 2)
 
 
@@ -165,7 +159,7 @@ def test_step_stops_at_the_jump_target(arch: str) -> None:
     load(session, JUMPS[arch].format(hex(target)))
 
     assert "error" not in session.type("step")
-    assert ip_of(session) == target
+    assert session.engine.instruction_pointer == target
 
 
 def test_run_counts_instructions_inside_a_loop(x64: Session) -> None:
@@ -215,7 +209,7 @@ def test_every_instruction_on_a_typed_line_runs(x64: Session) -> None:
 def test_mips_branch_includes_its_delay_slot(branch: str, landing: int) -> None:
     session = Session("mips32")
     session.type(branch)
-    assert ip_of(session) == 0x400000 + landing
+    assert session.engine.instruction_pointer == 0x400000 + landing
 
 
 def test_direct_mode_keeps_ip_even_for_jumps(x64: Session) -> None:
@@ -339,3 +333,30 @@ def test_bad_state_file_leaves_the_session_alone(
 
     assert x64.engine.current_arch_name == "x64"
     assert x64.reg("rax") == 5
+
+
+# ---------------------------------------------------------------------------
+# Breakpoints
+# ---------------------------------------------------------------------------
+
+
+def test_run_continues_past_a_breakpoint(x64: Session) -> None:
+    load(x64, "mov rax, 1", "mov rbx, 2", "mov rcx, 3")
+    x64.type("bp 0x400007")
+
+    output = x64.type("run 3")
+    assert "Executed 1 instructions" in output
+    assert "Hit breakpoint at 0x400007" in output
+
+    output = x64.type("run 2")
+    assert "Executed 2 instructions" in output
+    assert "Hit breakpoint" not in output
+    assert (x64.reg("rbx"), x64.reg("rcx")) == (2, 3)
+
+
+def test_run_stops_each_time_round_a_loop(x64: Session) -> None:
+    load(x64, "mov rcx, 3", "x: dec rcx; jnz x")
+    x64.type("bp 0x400007")
+    for remaining in (3, 2, 1):
+        assert "Hit breakpoint" in x64.type("run 100")
+        assert x64.reg("rcx") == remaining
