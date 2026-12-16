@@ -360,3 +360,36 @@ def test_run_stops_each_time_round_a_loop(x64: Session) -> None:
     for remaining in (3, 2, 1):
         assert "Hit breakpoint" in x64.type("run 100")
         assert x64.reg("rcx") == remaining
+
+
+# ---------------------------------------------------------------------------
+# Flags panel
+# ---------------------------------------------------------------------------
+
+
+def flags_set(session: Session) -> set[str]:
+    snapshot = session.engine.get_register_snapshot()
+    assert snapshot.flags is not None and snapshot.flag_register_name is not None
+    value = snapshot.registers[snapshot.flag_register_name]
+    return {flag for flag, bit in snapshot.flags.items() if value >> bit & 1}
+
+
+@pytest.mark.parametrize("arch", ["ppc32", "ppc64"])
+@pytest.mark.parametrize("value, flag", [(4, "GT"), (5, "EQ"), (6, "LT")])
+def test_ppc_compare_flags(arch: str, value: int, flag: str) -> None:
+    session = Session(arch)
+    session.type("li 3, 5")
+    session.type(f"cmpwi 3, {value}")
+    assert flags_set(session) == {flag}
+
+
+@pytest.mark.parametrize("arch", sorted(ARCHITECTURES))
+def test_flags_are_shown_with_registers(arch: str) -> None:
+    assert "Flags (" in Session(arch).type("registers")
+
+
+def test_flags_are_shown_after_each_instruction() -> None:
+    session = Session(height=50)
+    output = session.type("xor eax, eax")
+    assert "Flags (RFLAGS) = 0x46" in output
+    assert "Zero" in output

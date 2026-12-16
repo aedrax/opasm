@@ -106,7 +106,10 @@ class DisplayRenderer:
     def render_registers(
         self, snapshot: RegisterSnapshot, compact: bool = False
     ) -> None:
-        """Render register table, highlighting changed registers.
+        """Render register and flag tables, highlighting changed registers.
+
+        The flags go beside the registers if the terminal is wide enough,
+        otherwise below them.
 
         Args:
             snapshot: RegisterSnapshot containing register values and change info.
@@ -190,7 +193,49 @@ class DisplayRenderer:
                 right = right_col[i] if i < len(right_col) else ["", "", ""]
                 table.add_row(left[0], left[1], left[2], right[0], right[1], right[2])
 
-        self._console.print(table)
+        flags_table = self._flags_table(snapshot)
+        if flags_table is None:
+            self._console.print(table)
+        else:
+            self._console.print(Columns([table, flags_table]))
+
+    def _flags_table(self, snapshot: RegisterSnapshot) -> Optional[Table]:
+        """Build the decoded flags table, or None if there are no flags.
+
+        Args:
+            snapshot: RegisterSnapshot with the flag register's value and layout.
+        """
+        name = snapshot.flag_register_name
+        if name is None or name not in snapshot.registers or not snapshot.flags:
+            return None
+        value = snapshot.registers[name]
+        descriptions = snapshot.flag_descriptions or {}
+
+        table = Table(
+            title=f"Flags ({name.upper()}) = 0x{value:x}",
+            box=box.ROUNDED,
+            show_header=False,
+            padding=0,
+        )
+        cells: List[Tuple[Text, Text, Text]] = []
+        for flag, bit in snapshot.flags.items():
+            is_set = (value >> bit) & 1
+            style = "bold green" if is_set else "dim"
+            cells.append(
+                (
+                    Text(flag, style=style),
+                    Text(str(is_set), style=style),
+                    Text(descriptions.get(flag, ""), style=style),
+                )
+            )
+
+        # Split into two halves side by side
+        half = (len(cells) + 1) // 2
+        blank = (Text(), Text(), Text())
+        for i in range(half):
+            right = cells[half + i] if half + i < len(cells) else blank
+            table.add_row(*cells[i], *right)
+        return table
 
     # ------------------------------------------------------------------
     # Stack

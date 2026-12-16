@@ -906,7 +906,7 @@ class EngineManager:
                 "CU2": 30,
                 "CU3": 31,
                 "BEV": 22,
-                "ITS": 21,
+                "TS": 21,
                 "ERL": 2,
                 "EXL": 1,
                 "IE": 0,
@@ -917,7 +917,7 @@ class EngineManager:
                 "CU2": "Coprocessor 2 Usable",
                 "CU3": "Coprocessor 3 Usable",
                 "BEV": "Bootstrap Exception Vector",
-                "ITS": "Instruction Trace Support",
+                "TS": "TLB Shutdown",
                 "ERL": "Error Level",
                 "EXL": "Exception Level",
                 "IE": "Interrupt Enable",
@@ -925,12 +925,13 @@ class EngineManager:
             return "CP0_STATUS", flags, descriptions
 
         if arch in ("ppc32", "ppc64"):
-            flags = {"SO": 31, "EQ": 30, "GT": 29, "LT": 28}
+            # Field CR0, which compare instructions set by default
+            flags = {"LT": 31, "GT": 30, "EQ": 29, "SO": 28}
             descriptions = {
-                "SO": "Summary Overflow",
-                "EQ": "Equal",
-                "GT": "Greater Than",
                 "LT": "Less Than",
+                "GT": "Greater Than",
+                "EQ": "Equal",
+                "SO": "Summary Overflow",
             }
             return "cr", flags, descriptions
 
