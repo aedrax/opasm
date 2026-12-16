@@ -501,3 +501,32 @@ def test_snapshot_ignores_a_stack_pointer_outside_the_stack(x64: Session) -> Non
     before = x64.repl.state_mgr.snapshot()
     x64.type("set_reg rsp 0x10000000")
     assert before.changed_stack(x64.engine.get_stack_snapshot(size=32)) == set()
+
+
+# ---------------------------------------------------------------------------
+# State files
+# ---------------------------------------------------------------------------
+
+
+def test_state_file_is_small_and_restores_all_memory(
+    x64: Session, tmp_path: Path
+) -> None:
+    regions = x64.engine.get_memory_regions()
+
+    def memory() -> list[bytes]:
+        return [x64.engine.read_memory(*region) for region in regions.values()]
+
+    x64.type("mov rax, 5")
+    x64.type("push rax")
+    x64.type("set_mem 0x10000010 0xff")
+    saved = memory()
+    path = tmp_path / "state.json"
+    x64.type(f"save {path}")
+    assert path.stat().st_size < 10_000
+
+    # Dirty places the file does not mention
+    for base, size in regions.values():
+        x64.engine.write_memory(base, b"\xaa")
+        x64.engine.write_memory(base + size - 1, b"\xaa")
+    x64.type(f"load {path}")
+    assert memory() == saved

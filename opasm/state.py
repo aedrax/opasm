@@ -107,17 +107,15 @@ class StateManager:
             except (KeyError, Exception):
                 pass
 
-        # Capture memory region contents
+        # Capture memory region contents, without the zeros at either end
         for name, (base, size) in self._engine.get_memory_regions().items():
-            try:
-                data = self._engine.read_memory(base, size)
-                state["memory_regions"][name] = {
-                    "base": base,
-                    "size": size,
-                    "data": data.hex(),
-                }
-            except Exception:
-                pass
+            data = self._engine.read_memory(base, size).rstrip(b"\0")
+            used = data.lstrip(b"\0")
+            state["memory_regions"][name] = {
+                "base": base + len(data) - len(used),
+                "size": len(used),
+                "data": used.hex(),
+            }
 
         return state
 
@@ -189,10 +187,12 @@ class StateManager:
             arch_config = get_architecture(arch_name)
             self._engine.switch_architecture(arch_config)
 
-        # Restore memory
+        # Restore memory. The file may leave out zeros, so clear each region first
         regions = self._engine.get_memory_regions()
         for name, (base, contents) in memory.items():
             if name in regions:
+                region_base, region_size = regions[name]
+                self._engine.write_memory(region_base, bytes(region_size))
                 self._engine.write_memory(base, contents)
 
         # Restore registers
