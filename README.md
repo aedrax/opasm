@@ -2,61 +2,96 @@
 
 ![possum](https://github.com/user-attachments/assets/08428fb0-c8f0-4ff6-a253-abd5913b9647)
 
-An interactive assembly REPL built on Unicorn, Capstone, and Keystone. Type instructions, watch them execute, see registers change. Supports x86, x64, ARM, ARM64, MIPS32, MIPS64, PPC32, and PPC64.
+An interactive assembly REPL built on Unicorn, Capstone, and Keystone, with a full-screen terminal interface that looks like [GEF](https://github.com/hugsy/gef). Type instructions, watch them execute, see registers change. Supports x86, x64, ARM, ARM64, MIPS32, MIPS64, PPC32, and PPC64.
 
 ## Install
 
+You need [Rust](https://rustup.rs) 1.88 or newer. The three engines are compiled from source, which takes a few minutes the first time and needs CMake, Python 3, a C++ compiler and libclang:
+
 ```bash
-# requires uv (https://docs.astral.sh/uv/)
-uv sync
-uv run opasm
+xcode-select --install && brew install cmake    # macOS
+sudo apt install build-essential cmake python3 libclang-dev    # Debian, Ubuntu
 ```
 
-Or without uv:
+Then:
 
 ```bash
-pip install -e .
+cargo install --git https://github.com/aedrax/opasm
 opasm
 ```
 
-On Apple Silicon, Keystone has no prebuilt package, so the first install compiles it (about a minute, needs the Xcode command line tools). `uv sync` handles this. With pip, install Keystone with CMake 3 before the rest:
-
-```bash
-pip install "cmake<4" setuptools
-pip install --no-build-isolation keystone-engine
-pip install -e .
-```
+Or from a clone, `cargo run --release`. Windows is not supported.
 
 ## What it does
 
 You type assembly. It runs. You see what happened.
 
 ```
-opasm:x64> mov rax, 0x1234
-opasm:x64> add rax, 0x5678
-opasm:x64> push rax
-opasm:x64> pop rbx
+───────────────────────────────────────────────────────────── registers:x64 ────
+$rax: 0x0000000000002345  $rsp: 0x00007fff0007fff0  $r11: 0x0000000000000000
+$rbx: 0x0000000000002222  $rbp: 0x0000000000000000  $r12: 0x0000000000000000
+$rcx: 0x0000000000000000  $rip: 0x0000000000400013  $r13: 0x0000000000000000
+$rdx: 0x0000000000000000  $r8 : 0x0000000000000000  $r14: 0x0000000000000000
+$rsi: 0x0000000000000000  $r9 : 0x0000000000000000  $r15: 0x0000000000000000
+$rdi: 0x0000000000000000  $r10: 0x0000000000000000
+$rflags: 0x46 [carry PARITY adjust ZERO sign trap interrupt direction overflow]
+───────────────────────────────────────────────────────────────────── stack ────
+0x00007fff0007fff0│+0x0000: 0x00007fff0007fff8 → 0x0000000000002345  ← $rsp
+0x00007fff0007fff8│+0x0008: 0x0000000000002345
+────────────────────────────────────────────────────────────────── code:x64 ────
+   0x000000000040000f  54        push rsp
+   0x0000000000400010  48 31 c9  xor rcx, rcx
+ → 0x0000000000400013  74 2b     je 0x400040   TAKEN [Reason: Z]
+──────────────────────────────────────────────────────────────────── output ────
+➤ xor rcx, rcx
+Executed: xor rcx, rcx
+opasm:x64 ➤
+F1 help  F2 break  F7 step  F9 run  PgUp/Dn scroll  Ctrl+C stop  Ctrl+D quit
 ```
 
 If it's not a command, it's treated as an instruction.
 
-![image](https://github.com/user-attachments/assets/13d90e2d-50b1-4786-a105-74ec4f8807b7)
+- What the last command changed is red. Code, stack and data addresses each have their own color.
+- Values that are addresses show what they point to, down to the instruction or text at the end. Registers do too if the terminal has room.
+- The next instruction shows whether it will branch, and why.
+- `watch` keeps a piece of memory on screen.
+- In a short terminal, or when a command prints a lot, the stack goes first, then watched memory, then code.
 
-Changed values show up bold. The display adapts to your terminal height (registers and flags at 25+ lines, stack at 35+, code at 45+).
+## Keys
+
+| Key | |
+|---|---|
+| F1 | list the commands |
+| F2 | add or remove a breakpoint at the next instruction |
+| F7 | step |
+| F9 | run |
+| Enter on an empty line | repeat the last `step` or `run` |
+| Up, Down | earlier lines |
+| Tab | complete a command, `$register`, architecture or file name |
+| PgUp, PgDn | scroll the output |
+| Ctrl+C | stop a long run, or clear the line |
+| Ctrl+D | quit |
+
+Pasting several lines runs each of them.
 
 ## Commands
 
 ```
 arch [name]             switch or show architecture
+endian                  show the byte order
 registers / reg         dump all registers
 fregs                   dump floating-point and vector registers
 memory <addr> [size]    hex dump
+telescope [addr] [n]    words of memory and what they point to (default $sp)
+regions                 show memory regions
 disasm [addr] [count]   disassemble
+watch <addr> [size]     keep memory on screen (default 16 bytes)
+unwatch <addr>          stop watching
 bp <addr>               set breakpoint
 clear_bp <addr>         remove breakpoint
 list_bp                 show breakpoints
 step                    single-step
-run [count]             run (stops at breakpoints)
+run [count]             run (stops at breakpoints, default 10 instructions)
 set_reg <reg> <val>     write a register
 set_mem <addr> <val>    write memory
 load_asm <file> [addr]  assemble a file into memory
@@ -65,7 +100,7 @@ dump_asm <file>         export instruction history
 dump_mem <f> <a> <sz>   export memory
 save <file>             save full state (JSON)
 load <file>             restore state
-toggle_display          auto-display on/off
+toggle_display          panels on/off
 toggle_direct           direct execution mode
 ? <expr>                calculator (supports $reg refs)
 reset                   wipe state
@@ -76,7 +111,15 @@ quit / exit             done
 
 In files read by `load_asm`, `;` starts a comment and labels can be used as jump targets.
 
-Register dereferencing works anywhere you'd put an address: `memory $rsp`, `bp $rax`, etc.
+Registers and expressions without spaces work anywhere you'd put an address: `memory $rsp`, `bp $rax+0x10`, etc.
+
+## Scripts
+
+Commands can also come from a file or another program. The output is then plain text:
+
+```bash
+printf 'arch arm64\nmov x0, #5\nregisters\n' | opasm
+```
 
 ## Direct execution mode
 
@@ -99,16 +142,23 @@ Switch at runtime with `arch arm64`, etc.
 
 ## State files
 
-`save` and `load` persist everything like registers, floating-point and vector registers (except the PPC vector ones), memory, code history, breakpoints
+`save` and `load` persist everything like registers, floating-point and vector registers (except the PPC vector ones), memory, code history, breakpoints.
+
+Files from version 1 still load, and the other way around. Watched memory is not saved.
 
 ## Development
 
 ```bash
-uv run pytest           # run tests
-uv run mypy opasm/      # type check
+cargo test
+cargo clippy --all-targets
+cargo fmt
 ```
 
-The package is split into focused modules: `architectures`, `engine`, `dispatcher`, `display`, `state`, `calculator`, `repl`, `exceptions`.
+`src/ui` draws the interface. Everything else is a library that knows nothing about the terminal: `session` (commands), `engine` (execution), `assembler`, `arch` (registers and flags), `calc` (expressions), `state` (saved files), `deref` (pointer chains), `branch` (branch predictions), `view` (formatting).
+
+`tests/golden` holds results recorded from version 1, which was written in Python.
+
+Keystone loops forever on some invalid input, so `assembler` runs it in a child process with a time limit.
 
 ## License
 
