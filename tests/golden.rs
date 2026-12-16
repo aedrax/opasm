@@ -3,6 +3,8 @@
 use capstone::{Capstone, Endian, NO_EXTRA_MODE};
 use opasm::arch::Arch;
 use opasm::assembler::Assembler;
+use opasm::session::Session;
+use opasm::text::Line;
 use serde_json::{Value, json};
 
 fn golden(name: &str) -> Value {
@@ -98,4 +100,42 @@ fn assembly_and_disassembly_match() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// Whole sessions: the same commands have to print the same messages and leave
+/// the same machine behind.
+#[test]
+fn sessions_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    for golden in golden("sessions.json").as_array().unwrap() {
+        let arch = golden["arch"].as_str().unwrap();
+        let lines = golden["lines"].as_array().unwrap().iter();
+        let lines: Vec<&str> = lines.map(|line| line.as_str().unwrap()).collect();
+        let mut session = Session::new().unwrap();
+        let mut messages = Vec::new();
+        for line in [&[format!("arch {arch}").as_str()], &lines[..]].concat() {
+            let mut output = session.exec(line).1;
+            // The Python version did not say how far it got before an error
+            if line.starts_with("run") && output.len() == 2 && is_error(&output[1]) {
+                output.remove(0);
+            }
+            // This one is worded differently
+            if line != "toggle_direct" {
+                messages.extend(output.iter().map(Line::to_string));
+            }
+        }
+        assert_eq!(json!(messages), golden["messages"], "{arch}: {lines:#?}");
+
+        session.exec(&format!("save {}", path.display()));
+        let state = std::fs::read_to_string(&path).unwrap();
+        let state: Value = serde_json::from_str(&state).unwrap();
+        for (key, expected) in golden["state"].as_object().unwrap() {
+            assert_eq!(&state[key], expected, "{arch}: {key} after {lines:#?}");
+        }
+    }
+}
+
+fn is_error(line: &Line) -> bool {
+    line.to_string().starts_with("error: ")
 }
