@@ -153,7 +153,8 @@ class Calculator:
                 )
             left = self._eval_node(node.left)
             right = self._eval_node(node.right)
-            return op_func(left, right)
+            result: int | float = op_func(left, right)
+            return result
 
         if isinstance(node, ast.UnaryOp):
             op_func = self._UNARY_OPS.get(type(node.op))
@@ -162,7 +163,8 @@ class Calculator:
                     f"Unsupported unary operator: {type(node.op).__name__}"
                 )
             operand = self._eval_node(node.operand)
-            return op_func(operand)
+            value: int | float = op_func(operand)
+            return value
 
         raise CalculationError("Expression contains unsupported operations")
 

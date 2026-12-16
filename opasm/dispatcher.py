@@ -53,13 +53,14 @@ class CommandEntry:
 
     Attributes:
         name: Primary command name (e.g., "registers").
-        handler: Callable accepting (CommandContext, list[str]) and returning None.
+        handler: Callable accepting (CommandContext, list[str]). Returning False
+            ends the REPL.
         aliases: Alternative names for the command (e.g., ["reg"]).
         usage: Description string (max 200 chars) for help output.
     """
 
     name: str
-    handler: Callable[[CommandContext, list[str]], None]
+    handler: Callable[[CommandContext, list[str]], bool | None]
     aliases: list[str] = field(default_factory=list)
     usage: str = ""
 
@@ -99,7 +100,7 @@ class CommandDispatcher:
     def register(
         self,
         name: str,
-        handler: Callable[[CommandContext, list[str]], None],
+        handler: Callable[[CommandContext, list[str]], bool | None],
         aliases: list[str] | None = None,
         usage: str = "",
     ) -> None:

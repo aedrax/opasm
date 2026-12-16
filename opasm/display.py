@@ -24,6 +24,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from opasm.dispatcher import CommandEntry
 from opasm.engine import CodeSnapshot, DisasmEntry, RegisterSnapshot, StackSnapshot
 
 
@@ -82,7 +83,7 @@ class DisplayRenderer:
             "'quit' to exit[/dim]"
         )
 
-    def render_help(self, entries: List["CommandEntry"]) -> None:
+    def render_help(self, entries: List[CommandEntry]) -> None:
         """Render the help table with command names, aliases, and usage.
 
         Args:
@@ -258,8 +259,9 @@ class DisplayRenderer:
                 addr = snapshot.sp_value + i
                 chunk = snapshot.data[i : i + snapshot.word_size]
                 if len(chunk) >= snapshot.word_size:
-                    byteorder = "little" if snapshot.is_little_endian else "big"
-                    value = int.from_bytes(chunk, byteorder)
+                    value = int.from_bytes(
+                        chunk, "little" if snapshot.is_little_endian else "big"
+                    )
                     hex_val = f"0x{value:0{snapshot.word_size * 2}x}"
 
                     if addr in snapshot.changed_addresses:
@@ -282,8 +284,9 @@ class DisplayRenderer:
                 addr = snapshot.sp_value + i
                 chunk = snapshot.data[i : i + snapshot.word_size]
                 if len(chunk) >= snapshot.word_size:
-                    byteorder = "little" if snapshot.is_little_endian else "big"
-                    value = int.from_bytes(chunk, byteorder)
+                    value = int.from_bytes(
+                        chunk, "little" if snapshot.is_little_endian else "big"
+                    )
                     hex_val = f"0x{value:0{snapshot.word_size * 2}x}"
                     ascii_str = "".join(
                         chr(b) if 32 <= b <= 126 else "." for b in chunk

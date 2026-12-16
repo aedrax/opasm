@@ -38,3 +38,8 @@ testpaths = ["tests"]
 [tool.mypy]
 strict = true
 ignore_missing_imports = true
+
+# Unicorn ships types that miss most of its API, so treat it as untyped.
+[[tool.mypy.overrides]]
+module = ["unicorn", "unicorn.*"]
+follow_imports = "skip"

@@ -28,7 +28,6 @@ def x64_engine():
     """Create an initialized x64 EngineManager."""
     arch = get_architecture("x64")
     engine = EngineManager(arch)
-    engine.initialize()
     return engine
 
 

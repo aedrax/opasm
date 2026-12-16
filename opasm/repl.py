@@ -47,7 +47,6 @@ class OpasmREPL:
         """Initialize the REPL with default x64 architecture."""
         arch_config = get_architecture("x64")
         self._engine: EngineManager = EngineManager(arch_config)
-        self._engine.initialize()
 
         self._display: DisplayRenderer = DisplayRenderer()
         self._state_mgr: StateManager = StateManager(self._engine)
@@ -454,8 +453,8 @@ class OpasmREPL:
         addr = self._parse_value(args[0])
         value = self._parse_value(args[1])
         size = self._parse_value(args[2]) if len(args) > 2 else 4
-        byteorder = "little" if self._engine.arch_config.is_little_endian else "big"
-        data = value.to_bytes(size, byteorder)
+        little = self._engine.arch_config.is_little_endian
+        data = value.to_bytes(size, "little" if little else "big")
         self._engine.write_memory(addr, data)
         self._display.print_info(f"Set memory[0x{addr:x}] = 0x{value:x}")
 
@@ -676,7 +675,7 @@ class OpasmREPL:
             result, expression, self._engine.arch_config.word_size
         )
 
-    def _cmd_quit(self, context: CommandContext, args: List[str]) -> bool:  # type: ignore[return]
+    def _cmd_quit(self, context: CommandContext, args: List[str]) -> bool:
         """Exit REPL."""
         self._display.print_warning("Goodbye!")
         return False

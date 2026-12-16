@@ -153,13 +153,10 @@ class EngineManager:
 
     def __init__(self, arch_config: ArchConfig) -> None:
         self._arch_config: ArchConfig = arch_config
-        self._uc: Optional[Uc] = None
-        self._cs: Optional[Cs] = None
-        self._ks: Optional[Ks] = None
         self._memory_regions: Dict[str, Tuple[int, int]] = {}
         self._code_history: List[Dict[str, object]] = []
         self._breakpoints: Set[int] = set()
-        self._direct_exec_mapped: bool = False
+        self.reset()
 
     # ------------------------------------------------------------------
     # Properties
@@ -202,7 +199,10 @@ class EngineManager:
     @property
     def instruction_pointer(self) -> int:
         """The address of the next instruction to execute."""
-        return self._uc.reg_read(self._arch_config.instruction_pointer_register)
+        address: int = self._uc.reg_read(
+            self._arch_config.instruction_pointer_register
+        )
+        return address
 
     @instruction_pointer.setter
     def instruction_pointer(self, address: int) -> None:
@@ -212,26 +212,8 @@ class EngineManager:
     # Initialization and lifecycle
     # ------------------------------------------------------------------
 
-    def initialize(self) -> None:
-        """Create engine instances and map memory regions.
-
-        Creates Unicorn, Capstone, and Keystone engine instances for the
-        current architecture configuration. Maps code, stack, and data
-        memory regions (each 1 MB). Sets IP to code_base and SP to
-        stack_base + 0x80000.
-
-        Raises:
-            EngineInitError: If any engine fails to initialize.
-        """
-        self._create_engines()
-        self._map_memory_regions()
-        self._init_registers()
-
     def switch_architecture(self, arch_config: ArchConfig) -> None:
-        """Tear down current engines and reinitialize with a new architecture.
-
-        Clears code history and breakpoints. The new architecture is fully
-        initialized after this call.
+        """Start over with a new architecture.
 
         Parameters:
             arch_config: The new architecture configuration to switch to.
@@ -240,23 +222,17 @@ class EngineManager:
             EngineInitError: If the new engines fail to initialize.
         """
         self._arch_config = arch_config
-        self._memory_regions.clear()
-        self._code_history.clear()
-        self._breakpoints.clear()
-        self._direct_exec_mapped = False
-        self._create_engines()
-        self._map_memory_regions()
-        self._init_registers()
+        self.reset()
 
     def reset(self) -> None:
-        """Reset emulator state to initial conditions.
+        """Put the emulator in its initial state.
 
-        Remaps all memory regions (clearing their contents), sets IP to
-        code_base, SP to stack_base + 0x80000, and clears code history
-        and breakpoints.
+        Creates fresh Unicorn, Capstone, and Keystone engines with empty code,
+        stack, and data regions (1 MB each). Sets IP to code_base and SP to
+        stack_base + 0x80000, and clears code history and breakpoints.
 
         Raises:
-            EngineInitError: If engine re-creation fails.
+            EngineInitError: If any engine fails to initialize.
         """
         self._memory_regions.clear()
         self._code_history.clear()
@@ -439,7 +415,8 @@ class EngineManager:
                 f"'{self._arch_config.name}'"
             )
         reg_id = self._arch_config.register_ids[reg_name]
-        return self._uc.reg_read(reg_id)
+        value: int = self._uc.reg_read(reg_id)
+        return value
 
     def write_register(self, name: str, value: int) -> None:
         """Write a value to a register by name.

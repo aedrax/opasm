@@ -28,7 +28,6 @@ def test_engine_reset_to_initial_state(arch_name: str) -> None:
     """
     arch_config: ArchConfig = get_architecture(arch_name)
     engine = EngineManager(arch_config)
-    engine.initialize()
 
     # --- Dirty the state ---
 

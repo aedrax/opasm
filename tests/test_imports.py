@@ -91,66 +91,17 @@ class TestImportIsolation:
 
 
 class TestTypeChecking:
-    """Verify mypy --strict passes on all opasm modules.
-
-    Third-party libraries (unicorn, capstone, keystone) lack type stubs,
-    which causes certain error categories that are not our fault. We filter
-    those out and focus on verifying that OUR code's annotations are correct.
-    """
-
-    # Error codes that stem from untyped third-party libraries (unicorn,
-    # capstone, keystone) or known typing limitations rather than missing
-    # annotations in our own code.
-    ACCEPTABLE_ERROR_CODES = {
-        "attr-defined",  # Module "unicorn" does not explicitly export ...
-        "union-attr",  # Item "None" of "Uc | None" has no attribute ...
-        "no-untyped-call",  # Call to untyped function "Uc" in typed context
-        "no-any-return",  # Returning Any from function (untyped third-party)
-        "arg-type",  # str vs Literal["little","big"] for byteorder (known limitation)
-        "name-defined",  # Forward references in TYPE_CHECKING blocks
-        "func-returns-value",  # Handler dispatch design pattern
-        "unused-ignore",  # Stale type: ignore comments
-    }
+    """Verify mypy passes with the strict settings in pyproject.toml."""
 
     def test_mypy_strict_passes(self) -> None:
-        """Run mypy --strict on the opasm package.
-
-        Uses --ignore-missing-imports to handle third-party libraries
-        that lack type stubs. Filters out errors that originate from
-        untyped third-party APIs and focuses on our own annotation quality.
-        """
         result = subprocess.run(
-            [
-                PYTHON,
-                "-m",
-                "mypy",
-                "--strict",
-                "--ignore-missing-imports",
-                "opasm/",
-            ],
+            [PYTHON, "-m", "mypy", "opasm/"],
             capture_output=True,
             text=True,
             cwd=PROJECT_ROOT,
             timeout=120,
         )
-        # Filter to only actual errors (not notes or summaries)
-        all_error_lines = [
-            line for line in result.stdout.splitlines() if ": error:" in line
-        ]
-
-        # Filter out errors caused by untyped third-party libraries
-        # and known typing limitations
-        own_code_errors = [
-            line
-            for line in all_error_lines
-            if not any(f"[{code}]" in line for code in self.ACCEPTABLE_ERROR_CODES)
-        ]
-
-        assert (
-            not own_code_errors
-        ), f"mypy --strict found type errors in our code:\n" + "\n".join(
-            own_code_errors
-        )
+        assert result.returncode == 0, result.stdout + result.stderr
 
 
 # ---------------------------------------------------------------------------
