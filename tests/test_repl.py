@@ -743,3 +743,26 @@ def test_arm_floating_point_survives_faults_and_reset() -> None:
     assert "error" not in session.type("vadd.f64 d0, d1, d2")
     session.type("reset")
     assert "error" not in session.type("vadd.f64 d0, d1, d2")
+
+
+# ---------------------------------------------------------------------------
+# Memory dumps and the calculator fit the terminal
+# ---------------------------------------------------------------------------
+
+
+def render(width: int, method: str, *args: Any) -> str:
+    out = StringIO()
+    getattr(DisplayRenderer(Console(file=out, width=width)), method)(*args)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("address", [0x400000, 0x7FFF00080000])
+@pytest.mark.parametrize("width", [60, 80, 100, 200])
+def test_memory_dump_is_shown_in_full(address: int, width: int) -> None:
+    data = bytes(range(0x41, 0x41 + 36))
+    output = render(width, "render_memory", address, data)
+    step = 16 if width >= 100 else 8
+    for i in range(0, len(data), step):
+        chunk = data[i : i + step]
+        pattern = rf"0x{address + i:08x}:\s*│\s*{chunk.hex(' ')}\s*│\s*"
+        assert re.search(pattern + re.escape(f"|{chunk.decode()}|"), output)

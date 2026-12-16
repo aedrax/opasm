@@ -119,9 +119,7 @@ class DisplayRenderer:
         # Side by side if they fit, but never so many that a value is cut off
         for groups in range(3 if compact else 2, 0, -1):
             table = self._registers_table(snapshot, compact, groups)
-            unlimited = self._console.options.update(width=1000)
-            width = self._console.measure(table, options=unlimited).maximum
-            if width <= self._console.width:
+            if self._fits(table):
                 break
 
         flags_table = self._flags_table(snapshot)
@@ -165,6 +163,12 @@ class DisplayRenderer:
         for i in range(height):
             table.add_row(*(cell for row in cells[i::height] for cell in row))
         return table
+
+    def _fits(self, table: Table) -> bool:
+        """Tell whether a table fits the terminal without cutting anything off."""
+        unlimited = self._console.options.update(width=1000)
+        width = self._console.measure(table, options=unlimited).maximum
+        return width <= self._console.width
 
     def _flags_table(self, snapshot: RegisterSnapshot) -> Optional[Table]:
         """Build the decoded flags table, or None if there are no flags.
@@ -340,17 +344,20 @@ class DisplayRenderer:
             f"\n[cyan]Memory at 0x{address:x} ({len(data)} bytes):[/cyan]"
         )
 
-        table = Table(box=box.ROUNDED)
-        table.add_column("Address", style="yellow", min_width=12)
-        table.add_column("Hex", style="white", min_width=48)
-        table.add_column("ASCII", style="green", min_width=16)
+        for row_size in (16, 8):
+            table = Table(box=box.ROUNDED)
+            table.add_column("Address", style="yellow", min_width=12)
+            table.add_column("Hex", style="white")
+            table.add_column("ASCII", style="green")
 
-        for i in range(0, len(data), 16):
-            addr = address + i
-            chunk = data[i : i + 16]
-            hex_str = " ".join(f"{b:02x}" for b in chunk)
-            ascii_str = "".join(chr(b) if 32 <= b <= 126 else "." for b in chunk)
-            table.add_row(f"0x{addr:08x}:", hex_str, Text(f"|{ascii_str}|"))
+            for i in range(0, len(data), row_size):
+                addr = address + i
+                chunk = data[i : i + row_size]
+                hex_str = " ".join(f"{b:02x}" for b in chunk)
+                ascii_str = "".join(chr(b) if 32 <= b <= 126 else "." for b in chunk)
+                table.add_row(f"0x{addr:08x}:", hex_str, Text(f"|{ascii_str}|"))
+            if self._fits(table):
+                break
 
         self._console.print(table)
 
