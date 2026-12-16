@@ -27,6 +27,17 @@ class CalculationError(OpasmError):
         super().__init__(message)
 
 
+def _divide(left: int | float, right: int | float) -> int | float:
+    """Divide, dropping the remainder of whole numbers as a CPU would.
+
+    Going through floats would lose digits above 2**53.
+    """
+    if isinstance(left, float) or isinstance(right, float):
+        return left / right
+    quotient = abs(left) // abs(right)
+    return quotient if (left < 0) == (right < 0) else -quotient
+
+
 class Calculator:
     """Expression evaluator with register-value substitution.
 
@@ -51,7 +62,7 @@ class Calculator:
         ast.Add: operator.add,
         ast.Sub: operator.sub,
         ast.Mult: operator.mul,
-        ast.Div: operator.truediv,
+        ast.Div: _divide,
         ast.FloorDiv: operator.floordiv,
         ast.BitAnd: operator.and_,
         ast.BitOr: operator.or_,
@@ -72,7 +83,8 @@ class Calculator:
 
         Substitutes $register_name references with values from the registers
         dictionary, converts hex literals to decimal, and evaluates the
-        resulting expression using standard Python arithmetic.
+        resulting expression using standard Python arithmetic, except that
+        dividing whole numbers drops the remainder.
 
         Args:
             expression: The expression string to evaluate. May contain:

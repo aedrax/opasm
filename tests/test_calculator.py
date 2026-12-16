@@ -3,6 +3,7 @@
 
 import operator
 
+import pytest
 from hypothesis import given, settings, strategies as st
 
 from opasm.calculator import Calculator
@@ -26,8 +27,7 @@ _register_dicts = st.dictionaries(
 # Integer literal values (kept reasonable to avoid overflow issues)
 _int_values = st.integers(min_value=1, max_value=1000)
 
-# Binary operators (no division - Python's true division produces floats
-# that are incompatible with bitwise operators in sub-expressions)
+# Binary operators (division is tested separately, to avoid dividing by zero)
 _binary_ops = st.sampled_from(
     [
         ("+", operator.add),
@@ -117,18 +117,13 @@ def _leaf_expr(draw, registers):
 
 @st.composite
 def division_expression(draw):
-    """Generate a simple division expression (top-level only).
-
-    Division uses Python's true division (/) which produces floats,
-    so we only test it at the top level where int() is applied to the result.
-    """
+    """Generate a simple division expression."""
     registers = draw(_register_dicts)
     left_expr, left_val = draw(_leaf_expr(registers))
     # Non-zero divisor
     divisor = draw(st.integers(min_value=1, max_value=100))
     expr_str = f"{left_expr} / {divisor}"
-    # The Calculator uses Python eval with `/` (true division) then int()
-    expected = int(left_val / divisor)
+    expected = left_val // divisor
     return expr_str, expected, registers
 
 
@@ -159,9 +154,7 @@ def test_calculator_expression_evaluation(data) -> None:
 @settings(max_examples=100)
 @given(data=division_expression())
 def test_calculator_division_evaluation(data) -> None:
-    """For division expressions, the Calculator uses true division and
-    converts the final result to int, matching Python's int(a / b) semantics.
-    """
+    """Dividing whole numbers drops the remainder."""
     expression, expected, registers = data
     calc = Calculator()
     result = calc.evaluate(expression, registers)
@@ -171,3 +164,21 @@ def test_calculator_division_evaluation(data) -> None:
         f"Expected: {expected}\n"
         f"Got: {result}"
     )
+
+
+@pytest.mark.parametrize(
+    "expression, expected",
+    [
+        ("9007199254740993 / 1", 9007199254740993),
+        ("0xffffffffffffffff / 3", 0x5555555555555555),
+        ("-7 / 2", -3),
+        ("7 / -2", -3),
+        ("-7 / -2", 3),
+        ("(7 / 2) & 1", 1),
+        ("7.5 / 2.5", 3),
+    ],
+)
+def test_division_is_exact_and_rounds_toward_zero(
+    expression: str, expected: int
+) -> None:
+    assert Calculator().evaluate(expression, {}) == expected
