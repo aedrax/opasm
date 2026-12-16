@@ -2,6 +2,7 @@
 
 pub mod arch;
 pub mod assembler;
+pub mod branch;
 pub mod calc;
 pub mod deref;
 pub mod engine;
