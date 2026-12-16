@@ -25,6 +25,7 @@ from keystone import (
     KsError,
 )
 from unicorn import (
+    UC_ARCH_MIPS,
     UC_MODE_BIG_ENDIAN,
     UC_MODE_LITTLE_ENDIAN,
     UC_TLB_VIRTUAL,
@@ -585,53 +586,24 @@ class EngineManager:
         """
         current_ip = self.instruction_pointer
 
-        # Try scanning backwards for context
-        scan_back = 64
-        start_addr = max(current_ip - scan_back, self._arch_config.code_base)
-
-        try:
-            data = bytes(self._uc.mem_read(start_addr, scan_back + 64))
-            instructions = list(self._cs.disasm(data, start_addr))
-        except UcError:
-            # Fall back to reading from current IP forward
+        # Scan backwards for context. That can start in the middle of an
+        # instruction and skip over the IP, so fall back to the IP itself.
+        scan_start = min(max(current_ip - 64, self._arch_config.code_base), current_ip)
+        for start in (scan_start, current_ip):
             try:
-                data = bytes(self._uc.mem_read(current_ip, 64))
-                instructions = list(self._cs.disasm(data, current_ip))
-            except UcError:
-                return CodeSnapshot(instructions=[], current_ip=current_ip)
+                data = self._read_code(start, current_ip + 64 - start)
+            except MemoryAccessError:
+                continue
+            insns = list(self._cs.disasm(data, start))
+            for i, insn in enumerate(insns):
+                if insn.address == current_ip:
+                    window = insns[max(0, i - context) : i + context]
+                    return CodeSnapshot(
+                        instructions=[self._to_entry(insn) for insn in window],
+                        current_ip=current_ip,
+                    )
 
-        # Find current instruction index
-        current_idx: Optional[int] = None
-        for i, insn in enumerate(instructions):
-            if insn.address == current_ip:
-                current_idx = i
-                break
-
-        if current_idx is None:
-            # Fall back: disassemble from current IP
-            try:
-                data = bytes(self._uc.mem_read(current_ip, 64))
-                instructions = list(self._cs.disasm(data, current_ip, context * 2))
-                current_idx = 0
-            except UcError:
-                return CodeSnapshot(instructions=[], current_ip=current_ip)
-
-        # Extract context window
-        start_idx = max(0, current_idx - context)
-        end_idx = min(len(instructions), current_idx + context)
-        context_insns = instructions[start_idx:end_idx]
-
-        entries = [
-            DisasmEntry(
-                address=insn.address,
-                raw_bytes=bytes(insn.bytes),
-                mnemonic=insn.mnemonic,
-                operands=insn.op_str,
-            )
-            for insn in context_insns
-        ]
-
-        return CodeSnapshot(instructions=entries, current_ip=current_ip)
+        return CodeSnapshot(instructions=[], current_ip=current_ip)
 
     # ------------------------------------------------------------------
     # Disassembly
@@ -650,27 +622,25 @@ class EngineManager:
         Raises:
             MemoryAccessError: If the address is unmapped.
         """
-        try:
-            data = bytes(self._uc.mem_read(address, count * 16))
-        except UcError as exc:
-            nearest_base, nearest_size = self._find_nearest_region(address)
-            raise MemoryAccessError(
-                f"Cannot read memory for disassembly at 0x{address:x}: {exc}",
-                address=address,
-                nearest_base=nearest_base,
-                nearest_size=nearest_size,
-            ) from exc
+        data = self._read_code(address, count * 16)
+        return [self._to_entry(insn) for insn in self._cs.disasm(data, address, count)]
 
-        instructions = list(self._cs.disasm(data, address, count))
-        return [
-            DisasmEntry(
-                address=insn.address,
-                raw_bytes=bytes(insn.bytes),
-                mnemonic=insn.mnemonic,
-                operands=insn.op_str,
-            )
-            for insn in instructions
-        ]
+    @staticmethod
+    def _to_entry(insn: CsInsn) -> DisasmEntry:
+        """Convert a Capstone instruction for the display layer."""
+        return DisasmEntry(
+            address=insn.address,
+            raw_bytes=bytes(insn.bytes),
+            mnemonic=insn.mnemonic,
+            operands=insn.op_str,
+        )
+
+    def _read_code(self, address: int, size: int) -> bytes:
+        """Read up to *size* bytes, stopping at the end of mapped memory."""
+        for begin, end, _permissions in self._uc.mem_regions():
+            if begin <= address <= end:
+                size = min(size, end + 1 - address)
+        return self.read_memory(address, size)
 
     # ------------------------------------------------------------------
     # Memory regions
@@ -788,30 +758,24 @@ class EngineManager:
 
     def _decode(self, address: int) -> CsInsn:
         """Disassemble the single instruction at an address."""
-        try:
-            data = bytes(self._uc.mem_read(address, 16))
-        except UcError as exc:
-            raise MemoryAccessError(
-                f"Cannot read memory at IP 0x{address:x}: {exc}",
-                address=address,
-                nearest_base=self._arch_config.code_base,
-                nearest_size=_REGION_SIZE,
-            ) from exc
-
+        data = self._read_code(address, 16)
         for insn in self._cs.disasm(data, address, 1):
             return insn
         raise AssemblyError(f"No valid instruction found at 0x{address:x}")
 
     def _emulate_one(self, address: int, insn: Optional[CsInsn]) -> None:
         """Execute exactly one instruction, wherever it jumps to."""
+        # The count is what stops a jump. The end address keeps Unicorn from
+        # reading ahead past the end of memory, but on MIPS stopping there would
+        # leave the PC unchanged, so do without it.
+        end = 0
+        count = 1
+        if insn is not None and self._arch_config.uc_arch != UC_ARCH_MIPS:
+            end = address + insn.size
+            if _REP_STRING.match(insn.mnemonic):
+                count = 0  # Unicorn counts every repetition, so only use the end
         try:
-            if insn is not None and _REP_STRING.match(insn.mnemonic):
-                # Unicorn counts every repetition, so run to the next address.
-                self._uc.emu_start(address, address + insn.size)
-            else:
-                # Stop by count only: stopping by address would miss jumps, and
-                # on MIPS leaves the PC unchanged.
-                self._uc.emu_start(address, 0, count=1)
+            self._uc.emu_start(address, end, count=count)
         except UcError as exc:
             self._handle_uc_error(exc, address)
 

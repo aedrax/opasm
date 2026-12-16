@@ -530,3 +530,19 @@ def test_state_file_is_small_and_restores_all_memory(
         x64.engine.write_memory(base + size - 1, b"\xaa")
     x64.type(f"load {path}")
     assert memory() == saved
+
+
+# ---------------------------------------------------------------------------
+# Edges
+# ---------------------------------------------------------------------------
+
+
+def test_last_instruction_in_a_region_can_be_used(x64: Session) -> None:
+    x64.engine.write_memory(0x4FFFFE, b"\x90\x90")
+    x64.type("set_reg rip 0x4ffffe")
+    assert "nop" in x64.type("disasm 0x4ffffe")
+    assert "error" not in x64.type("step")
+    entries = x64.engine.get_code_snapshot().instructions
+    assert entries[-1].address == 0x4FFFFF
+    assert "error" not in x64.type("run 1")
+    assert "error: Cannot read" in x64.type("step")
