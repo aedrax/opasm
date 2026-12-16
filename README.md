@@ -6,7 +6,7 @@ An interactive assembly REPL built on Unicorn, Capstone, and Keystone, with a fu
 
 ## Install
 
-You need [Rust](https://rustup.rs) 1.88 or newer. The three engines are compiled from source, which takes a few minutes the first time and needs CMake, Python 3, a C++ compiler and libclang:
+You need [Rust](https://rustup.rs) 1.88 or newer. The three engines are compiled from source, which takes a minute or more the first time and needs CMake, Python 3, a C++ compiler and libclang:
 
 ```bash
 xcode-select --install && brew install cmake    # macOS
