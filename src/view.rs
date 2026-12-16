@@ -62,7 +62,7 @@ pub fn telescope(session: &Session, start: u64, count: usize) -> Vec<Line> {
             .append(chain(engine, value));
         let here = registers.iter().filter(|(_, value)| *value == address);
         let names: Vec<_> = here
-            .map(|(register, _)| format!("${}", register.name))
+            .map(|(register, _)| format!("${}", register.short_name()))
             .collect();
         if !names.is_empty() {
             line = line.add(Style::Name, format!("  ← {}", names.join(", ")));

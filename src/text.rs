@@ -21,7 +21,6 @@ pub enum Style {
     String,
     /// The instruction that runs next.
     Current,
-    Taken,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -124,17 +123,16 @@ impl fmt::Display for Line {
 
 /// Arrange items in as many columns as fit, filled from top to bottom.
 pub fn columns(items: Vec<Line>, width: usize) -> Vec<Line> {
-    let widest = items.iter().map(Line::width).max().unwrap_or(0) + COLUMN_GAP;
-    let count = ((width + COLUMN_GAP) / widest).max(1);
-    in_columns(items, count)
+    const GAP: usize = 3;
+    let widest = items.iter().map(Line::width).max().unwrap_or(0) + GAP;
+    let count = ((width + GAP) / widest).max(1);
+    in_columns(items, count, GAP)
 }
 
-pub const COLUMN_GAP: usize = 3;
-
 /// Arrange items in this many columns, filled from top to bottom.
-pub fn in_columns(items: Vec<Line>, count: usize) -> Vec<Line> {
+pub fn in_columns(items: Vec<Line>, count: usize, gap: usize) -> Vec<Line> {
     let height = items.len().div_ceil(count);
-    let widest = items.iter().map(Line::width).max().unwrap_or(0) + COLUMN_GAP;
+    let widest = items.iter().map(Line::width).max().unwrap_or(0) + gap;
     let mut rows = vec![Line::default(); height];
     for (i, item) in items.into_iter().enumerate() {
         let row = std::mem::take(&mut rows[i % height]);

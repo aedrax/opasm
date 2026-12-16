@@ -111,7 +111,7 @@ fn flag_values(arch: &Arch) -> Vec<u64> {
         Family::X86 => spread(&[0, 2, 6, 7, 11]),
         Family::Arm | Family::Arm64 => spread(&[28, 29, 30, 31]),
         Family::Ppc => (0..16)
-            .map(|n| n * 0x1234_8765 & 0xFFFF_FFFF)
+            .map(|n| (n * 0x1234_8765) & 0xFFFF_FFFF)
             .chain(0..16)
             .collect(),
         Family::Mips => Vec::new(), // It has none

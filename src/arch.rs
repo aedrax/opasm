@@ -28,6 +28,21 @@ pub struct Register {
     pub in_panel: bool,
 }
 
+impl Register {
+    /// The names that a user may type: both "r2" and "v0" for "r2 (v0)".
+    pub fn names(&self) -> impl DoubleEndedIterator<Item = &str> {
+        let is_separator = |c| matches!(c, ' ' | '(' | ')');
+        self.name
+            .split(is_separator)
+            .filter(|name| !name.is_empty())
+    }
+
+    /// The most telling of its names.
+    pub fn short_name(&self) -> &str {
+        self.names().next_back().unwrap_or(&self.name)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Flag {
     pub name: &'static str,
@@ -84,17 +99,12 @@ impl Arch {
         ARCHITECTURES.iter().map(|arch| arch.name).collect()
     }
 
-    /// Find a register by any name a user may type. "r2 (v0)" also answers to
-    /// "r2" and "v0".
+    /// Find a register by any of its names, in any case.
     pub fn register(&self, name: &str) -> Option<&Register> {
-        let name = name.to_lowercase();
-        self.registers.iter().find(|register| {
-            let known = register.name.to_lowercase();
-            known == name
-                || known
-                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                    .any(|part| !part.is_empty() && part == name)
-        })
+        let is_called = |known: &str| known.eq_ignore_ascii_case(name);
+        self.registers
+            .iter()
+            .find(|register| is_called(&register.name) || register.names().any(is_called))
     }
 
     /// Cut a value down to the width of a register.

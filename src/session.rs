@@ -208,6 +208,11 @@ impl Session {
         std::mem::take(&mut self.output)
     }
 
+    /// Whether typed instructions leave the program alone.
+    pub fn is_direct(&self) -> bool {
+        self.direct
+    }
+
     /// Whether the last command that changed anything changed this register.
     pub fn is_register_changed(&self, index: usize, value: u64) -> bool {
         let previous = self.comparable();

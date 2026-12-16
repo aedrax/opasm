@@ -11,4 +11,5 @@ pub mod session;
 pub mod source;
 pub mod state;
 pub mod text;
+pub mod ui;
 pub mod view;

@@ -1,8 +1,9 @@
 use std::io::{self, BufRead, IsTerminal};
 use std::process::ExitCode;
 
-use opasm::error::Result;
+use opasm::error::{Error, Result};
 use opasm::session::{Session, Status};
+use opasm::ui;
 
 fn main() -> ExitCode {
     match Session::new().and_then(run) {
@@ -15,8 +16,9 @@ fn main() -> ExitCode {
 }
 
 fn run(session: Session) -> Result<()> {
-    if io::stdin().is_terminal() {
-        todo!()
+    if io::stdin().is_terminal() && io::stdout().is_terminal() {
+        return ui::run(session)
+            .map_err(|error| Error(format!("Cannot use the terminal: {error}")));
     }
     run_script(session, io::stdin().lock())
 }
