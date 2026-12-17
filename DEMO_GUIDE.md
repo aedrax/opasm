@@ -222,7 +222,8 @@ This needs a terminal with at least 110 columns. In a narrower one, columns that
 2. Press Tab until the code panel is selected, and then F4. It fills the screen, apart from a little output. Press F4 again to go back.
 3. Press Shift+Right. The code panel joins the row above it, as the third column. Once more, and it takes up the whole right side of the screen.
 4. Drag the line between two columns to the left or right, or press < and >.
-5. Press F3 to return to automatic sizes, again for the first layout, and again to see the other ready-made ones.
+5. Press Ctrl+D to quit and start opasm again. Everything is where you left it.
+6. Press F3 to return to automatic sizes, again for the first layout, and again to see the other ready-made ones.
 
 ## Tips
 

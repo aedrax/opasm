@@ -56,7 +56,7 @@ If it's not a command, it's treated as an instruction.
 - The next instruction shows whether it will branch, and why.
 - `watch` keeps a piece of memory on screen.
 - Registers, flags, memory and breakpoints can be changed right in the panels, with the keyboard or the mouse.
-- The panels can be dragged around, put side by side, resized and zoomed.
+- The panels can be dragged around, put side by side, resized and zoomed. opasm remembers how you left them.
 - In a short terminal, or when a command prints a lot, the stack goes first, then watched memory, then code.
 
 ## Keys
@@ -110,7 +110,7 @@ F3 returns to automatic sizes first. Then it goes through three layouts: everyth
 
 Columns are at least as wide as their values need. If the terminal is too narrow for that, they go below each other until it is wider. If it is too short for the rows you have chosen, the rows are automatic until it is taller.
 
-The layout is not remembered after you quit.
+The layout is kept in `~/.local/state/opasm/layout.json`, or in `$XDG_STATE_HOME/opasm` if that is set. It is saved on every change, and the zoom is not part of it. Delete the file to start afresh.
 
 ### Copying text
 
