@@ -19,6 +19,8 @@ const DIRECT_BASE: u64 = 0x5000_0000;
 const DIRECT_SIZE: u64 = 0x1000;
 /// More than any instruction takes.
 const MAX_INSTRUCTION: usize = 16;
+/// How many instructions of this size to decode before the wanted ones.
+const MIN_CONTEXT: usize = 8;
 
 /// A disassembled instruction.
 #[derive(Debug, Clone, PartialEq)]
@@ -119,6 +121,8 @@ pub struct Engine {
     arch: &'static Arch,
     unicorn: Unicorn<'static, ()>,
     capstone: Capstone,
+    /// Like `capstone`, but goes on after bytes that are not an instruction.
+    browser: Capstone,
     assembler: Assembler,
     regions: Vec<Region>,
     pub history: Vec<HistoryEntry>,
@@ -146,7 +150,11 @@ impl Engine {
         } else {
             Endian::Big
         };
-        let capstone = Capstone::new_raw(arch.cs.0, arch.cs.1, NO_EXTRA_MODE, Some(endian))
+        let disassembler = || Capstone::new_raw(arch.cs.0, arch.cs.1, NO_EXTRA_MODE, Some(endian));
+        let capstone = disassembler().map_err(|e| failed("Capstone", &e))?;
+        let mut browser = disassembler().map_err(|e| failed("Capstone", &e))?;
+        browser
+            .set_skipdata(true)
             .map_err(|e| failed("Capstone", &e))?;
         let assembler = Assembler::new(arch.ks.0, arch.ks.1).map_err(|e| failed("Keystone", &e))?;
 
@@ -154,6 +162,7 @@ impl Engine {
             arch,
             unicorn,
             capstone,
+            browser,
             assembler,
             regions: Vec::new(),
             history: Vec::new(),
@@ -407,27 +416,28 @@ impl Engine {
     }
 
     fn decode(&self, data: &[u8], address: u64, count: usize) -> Vec<Instruction> {
-        match self.capstone.disasm_count(data, address, count) {
-            Ok(instructions) => instructions.iter().map(Instruction::from).collect(),
-            Err(_) => Vec::new(),
-        }
+        decode(&self.capstone, data, address, count)
     }
 
-    /// The instructions around the instruction pointer. Empty if there is no
-    /// valid one at it.
-    pub fn code_around_ip(&self, before: usize, after: usize) -> Vec<Instruction> {
-        let ip = self.ip();
-        // Scan backwards for context. That can start in the middle of an
-        // instruction and skip over the IP, so fall back to the IP itself.
-        let back = (before * MAX_INSTRUCTION) as u64;
-        let base = self.arch.code_base.min(ip);
-        for start in [ip.saturating_sub(back).max(base), ip] {
-            let size = (ip - start) as usize + (after + 1) * MAX_INSTRUCTION;
-            let Ok(data) = self.read_code(start, size) else {
-                continue;
-            };
-            let instructions = self.decode(&data, start, usize::MAX);
-            if let Some(i) = instructions.iter().position(|insn| insn.address == ip) {
+    /// The instructions around an address, with ".byte" for what is not one.
+    /// Empty if the address is not in any region.
+    pub fn code_around(&self, address: u64, before: usize, after: usize) -> Vec<Instruction> {
+        let Some(region) = self.region_of(address) else {
+            return Vec::new();
+        };
+        // Where instructions start is unknown, but decoding from a wrong place
+        // soon falls into step, so begin further back than necessary
+        let back = match before {
+            0 => 0,
+            _ => (before + MIN_CONTEXT) * MAX_INSTRUCTION,
+        };
+        let first = address.saturating_sub(back as u64).max(region.base);
+        let size = (address - first) as usize + (after + 1) * MAX_INSTRUCTION;
+        let data = self.read_code(first, size).unwrap_or_default();
+        for start in first..=address {
+            let rest = data.get((start - first) as usize..).unwrap_or_default();
+            let instructions = decode(&self.browser, rest, start, usize::MAX);
+            if let Some(i) = instructions.iter().position(|insn| insn.address == address) {
                 let end = instructions.len().min(i + after + 1);
                 return instructions[i.saturating_sub(before)..end].to_vec();
             }
@@ -593,6 +603,13 @@ impl Engine {
                 };
                 Error(format!("{kind} error at 0x{address:x}: {error}"))
             })
+    }
+}
+
+fn decode(capstone: &Capstone, data: &[u8], address: u64, count: usize) -> Vec<Instruction> {
+    match capstone.disasm_count(data, address, count) {
+        Ok(instructions) => instructions.iter().map(Instruction::from).collect(),
+        Err(_) => Vec::new(),
     }
 }
 

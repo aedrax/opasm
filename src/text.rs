@@ -1,6 +1,7 @@
 //! Styled text. The interface turns styles into colors, plain output drops them.
 
 use std::fmt;
+use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Style {
@@ -23,10 +24,25 @@ pub enum Style {
     Current,
 }
 
+/// A part of the machine that text stands for, which makes it selectable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// By its position in the list of the architecture.
+    Register(usize),
+    /// By its bit in the flag register.
+    Flag(u32),
+    /// A word of memory.
+    Word(u64),
+    Instruction(u64),
+    /// A byte of watched memory: which watch, and the address.
+    Byte(usize, u64),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Span {
     pub text: String,
     pub style: Style,
+    pub target: Option<Target>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -40,9 +56,36 @@ impl Line {
     }
 
     pub fn add(mut self, style: Style, text: impl Into<String>) -> Self {
-        let text = text.into();
-        self.spans.push(Span { text, style });
+        self.spans.push(Span {
+            text: text.into(),
+            style,
+            target: None,
+        });
         self
+    }
+
+    /// Make everything so far stand for something.
+    pub fn tag(mut self, target: Target) -> Self {
+        for span in &mut self.spans {
+            span.target = Some(target);
+        }
+        self
+    }
+
+    /// What the line stands for, and in which columns.
+    pub fn targets(&self) -> Vec<(Range<usize>, Target)> {
+        let mut result: Vec<(Range<usize>, Target)> = Vec::new();
+        let mut start = 0;
+        for span in &self.spans {
+            let end = start + span.text.chars().count();
+            match (span.target, result.last_mut()) {
+                (Some(target), Some((columns, last))) if *last == target => columns.end = end,
+                (Some(target), _) => result.push((start..end, target)),
+                (None, _) => {}
+            }
+            start = end;
+        }
+        result
     }
 
     pub fn append(mut self, other: Line) -> Self {
@@ -74,7 +117,7 @@ impl Line {
         for span in self.spans {
             let text: String = span.text.chars().take(room).collect();
             room -= text.chars().count();
-            result = result.add(span.style, text);
+            result.spans.push(Span { text, ..span });
         }
         let mark = if width > 0 { "…" } else { "" };
         result.add(Style::Dim, mark)
@@ -83,17 +126,17 @@ impl Line {
     /// Break into lines of at most `width`, between words where possible.
     pub fn wrap(&self, width: usize) -> Vec<Line> {
         let width = width.max(1);
-        let characters: Vec<(char, Style)> = self
+        let characters: Vec<Character> = self
             .spans
             .iter()
-            .flat_map(|span| span.text.chars().map(|c| (c, span.style)))
+            .flat_map(|span| span.text.chars().map(|c| (c, span.style, span.target)))
             .collect();
         let mut lines = Vec::new();
         let mut rest = &characters[..];
         while rest.len() > width {
             // The last space that still fits, unless only indentation is before it
-            let indent = rest.iter().take_while(|(c, _)| *c == ' ').count();
-            let space = rest[..=width].iter().rposition(|(c, _)| *c == ' ');
+            let indent = rest.iter().take_while(|(c, ..)| *c == ' ').count();
+            let space = rest[..=width].iter().rposition(|(c, ..)| *c == ' ');
             let (end, next) = match space {
                 Some(space) if space > indent => (space, space + 1),
                 _ => (width, width),
@@ -106,11 +149,18 @@ impl Line {
     }
 }
 
-fn collect(characters: &[(char, Style)]) -> Line {
-    let runs = characters.chunk_by(|a, b| a.1 == b.1);
-    runs.fold(Line::default(), |line, run| {
-        line.add(run[0].1, run.iter().map(|(c, _)| *c).collect::<String>())
-    })
+type Character = (char, Style, Option<Target>);
+
+fn collect(characters: &[Character]) -> Line {
+    let runs = characters.chunk_by(|a, b| (a.1, a.2) == (b.1, b.2));
+    let spans = runs.map(|run| Span {
+        text: run.iter().map(|(c, ..)| *c).collect(),
+        style: run[0].1,
+        target: run[0].2,
+    });
+    Line {
+        spans: spans.collect(),
+    }
 }
 
 impl fmt::Display for Line {
@@ -170,6 +220,26 @@ mod tests {
         assert_eq!(line.clone().truncate(5).to_string(), "abcd…");
         assert_eq!(line.clone().truncate(1).to_string(), "…");
         assert_eq!(line.truncate(0).to_string(), "");
+    }
+
+    #[test]
+    fn targets_survive_rearranging() {
+        let item = |bit| {
+            Line::new(Style::Name, "ab")
+                .add(Style::Plain, "cd")
+                .tag(Target::Flag(bit))
+        };
+        let rows = in_columns((0..4).map(item).collect(), 2, 1);
+        let flags = |line: &Line| line.targets();
+        assert_eq!(
+            flags(&rows[1]),
+            [(0..4, Target::Flag(1)), (5..9, Target::Flag(3))]
+        );
+        assert_eq!(
+            flags(&rows[1].clone().truncate(7)),
+            [(0..4, Target::Flag(1)), (5..6, Target::Flag(3))]
+        );
+        assert_eq!(flags(&rows[1].wrap(5)[1]), [(0..4, Target::Flag(3))]);
     }
 
     #[test]

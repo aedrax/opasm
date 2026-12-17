@@ -709,7 +709,7 @@ fn last_instruction_in_a_region_can_be_used() {
     ok(&mut x64, "set_reg rip 0x4ffffe");
     assert!(ok(&mut x64, "disasm 0x4ffffe").contains("nop"));
     ok(&mut x64, "step");
-    let around = x64.engine.code_around_ip(3, 3);
+    let around = x64.engine.code_around(0x4FFFFF, 3, 3);
     assert_eq!(around.last().unwrap().address, 0x4FFFFF);
     ok(&mut x64, "run 1");
     assert!(enter(&mut x64, "step").contains("error: Cannot read"));

@@ -271,10 +271,16 @@ impl Session {
 
     // ----- Arguments ---------------------------------------------------------
 
+    /// Evaluate an expression that may use registers.
+    pub fn evaluate(&self, text: &str) -> Result<BigInt> {
+        let register = |name: &str| self.engine.read_register(name).ok();
+        calc::evaluate(text, &register)
+    }
+
     /// Evaluate a number, register or expression without spaces.
     fn value(&mut self, text: &str) -> Result<BigInt> {
-        let register = |name: &str| self.engine.read_register(name).ok();
-        let value = calc::evaluate(text, &register)
+        let value = self
+            .evaluate(text)
             .map_err(|error| Error(format!("Cannot parse value '{text}': {error}")))?;
         if text.starts_with('$') {
             self.info(format!("{text} = {value:#x}"));
@@ -418,7 +424,7 @@ impl Session {
         let address = self.address(address)?;
         let size = self.count(arguments.get(1), 64)?;
         let data = self.engine.read_memory(address, size)?;
-        let lines = view::memory(self, address, &data, self.width);
+        let lines = view::memory(self, address, &data, self.width, None);
         self.output.extend(lines);
         Ok(())
     }
@@ -431,7 +437,7 @@ impl Session {
         let count = self.count(arguments.get(1), 10)?;
         self.engine
             .read_memory(address, self.engine.arch().word_size)?;
-        let lines = view::telescope(self, address, count);
+        let lines = view::telescope(self, address, count, address);
         self.output.extend(lines);
         Ok(())
     }
@@ -462,8 +468,7 @@ impl Session {
             self.info("Examples: ? 1+2*3, ? $rax+0x100, calculate $eax&0xFF");
             return usage("? <expression>");
         }
-        let register = |name: &str| self.engine.read_register(name).ok();
-        let value = calc::evaluate(&arguments.join(" "), &register)?;
+        let value = self.evaluate(&arguments.join(" "))?;
         let lines = view::calculation(&value, self.engine.arch().word_size);
         self.output.extend(lines);
         Ok(())

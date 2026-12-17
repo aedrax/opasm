@@ -6,7 +6,7 @@ use num_traits::{Signed, ToPrimitive};
 use crate::deref::{self, Link};
 use crate::engine::{Engine, FloatRegister, Instruction, Region};
 use crate::session::Session;
-use crate::text::{Line, Style, columns};
+use crate::text::{Line, Style, Target, columns};
 
 /// An address or general register, with all its digits.
 pub fn word(engine: &Engine, value: u64) -> String {
@@ -35,8 +35,9 @@ pub fn chain(engine: &Engine, value: u64) -> Line {
     })
 }
 
-/// Words of memory and what they point to, one per line.
-pub fn telescope(session: &Session, start: u64, count: usize) -> Vec<Line> {
+/// Words of memory and what they point to, one per line, with the distance of each
+/// from an origin.
+pub fn telescope(session: &Session, start: u64, count: usize, origin: u64) -> Vec<Line> {
     let engine = &session.engine;
     let size = engine.arch().word_size;
     let registers = engine.arch().registers.iter().zip(engine.registers());
@@ -56,8 +57,10 @@ pub fn telescope(session: &Session, start: u64, count: usize) -> Vec<Line> {
             true => Style::Changed,
             false => pointer_style(engine, value),
         };
+        let sign = if address < origin { '-' } else { '+' };
+        let distance = address.abs_diff(origin);
         let mut line = Line::new(pointer_style(engine, address), word(engine, address))
-            .add(Style::Dim, format!("│+0x{offset:04x}: "))
+            .add(Style::Dim, format!("│{sign}0x{distance:04x}: "))
             .add(style, word(engine, value))
             .append(chain(engine, value));
         let here = registers.iter().filter(|(_, value)| *value == address);
@@ -67,7 +70,7 @@ pub fn telescope(session: &Session, start: u64, count: usize) -> Vec<Line> {
         if !names.is_empty() {
             line = line.add(Style::Name, format!("  ← {}", names.join(", ")));
         }
-        lines.push(line);
+        lines.push(line.tag(Target::Word(address)));
     }
     lines
 }
@@ -162,32 +165,56 @@ fn join(numbers: impl Iterator<Item = String>) -> String {
     numbers.join(", ")
 }
 
-/// A hex dump that highlights what the last command changed.
-pub fn memory(session: &Session, address: u64, data: &[u8], width: usize) -> Vec<Line> {
+/// How many bytes a row of a hex dump has.
+pub fn bytes_per_row(engine: &Engine, width: usize) -> usize {
+    if dump_width(engine, 16) <= width {
+        16
+    } else {
+        8
+    }
+}
+
+/// The address, gaps, two digits and a space per byte, and the text in its borders.
+fn dump_width(engine: &Engine, per_row: usize) -> usize {
+    word(engine, 0).len() + 2 + per_row * 3 + 2 + per_row + 2
+}
+
+/// A hex dump that highlights what the last command changed. The bytes stand for
+/// those of a watch if it is for one.
+pub fn memory(
+    session: &Session,
+    address: u64,
+    data: &[u8],
+    width: usize,
+    watch: Option<usize>,
+) -> Vec<Line> {
     let engine = &session.engine;
-    // Address, gaps, two digits and a space per byte, and the text with its borders
-    let needed = |per_row: usize| word(engine, 0).len() + 2 + per_row * 3 + 2 + per_row + 2;
-    let per_row = if needed(16) <= width { 16 } else { 8 };
+    let per_row = bytes_per_row(engine, width);
     let rows = data.chunks(per_row).enumerate().map(|(i, row)| {
         let start = address + (i * per_row) as u64;
-        let mut line =
-            Line::new(pointer_style(engine, start), word(engine, start)).add(Style::Plain, " ");
+        let mut line = Line::new(pointer_style(engine, start), word(engine, start));
         for (byte, at) in row.iter().zip(start..) {
-            if (at - start).is_multiple_of(8) {
-                line = line.add(Style::Plain, " ");
-            }
+            let gap = if (at - start).is_multiple_of(8) {
+                "  "
+            } else {
+                " "
+            };
             let style = match session.is_memory_changed(at, &[*byte]) {
                 true => Style::Changed,
                 false if *byte == 0 => Style::Dim,
                 false => Style::Plain,
             };
-            line = line.add(style, format!("{byte:02x} "));
+            let digits = Line::new(style, format!("{byte:02x}"));
+            line = line.add(Style::Plain, gap).append(match watch {
+                Some(watch) => digits.tag(Target::Byte(watch, at)),
+                None => digits,
+            });
         }
         let text = row.iter().map(|byte| match byte {
             b' '..=b'~' => char::from(*byte),
             _ => '.',
         });
-        line.pad(needed(per_row) - per_row - 2)
+        line.pad(dump_width(engine, per_row) - per_row - 2)
             .add(Style::Dim, "|")
             .add(Style::String, text.collect::<String>())
             .add(Style::Dim, "|")
@@ -232,14 +259,16 @@ pub fn code(session: &Session, instructions: &[Instruction]) -> Vec<Line> {
             .iter()
             .map(|byte| format!("{byte:02x} "))
             .collect();
-        Line::new(Style::Error, if is_breakpoint { "●" } else { " " })
-            .add(Style::Current, if is_current { "→ " } else { "  " })
-            .add(style(Style::Code), word(engine, instruction.address))
+        let text = Line::new(style(Style::Code), word(engine, instruction.address))
             .add(
                 style(Style::Dim),
                 format!("  {bytes:<width$} ", width = longest * 3),
             )
             .add(style(Style::Plain), instruction.text())
+            .tag(Target::Instruction(instruction.address));
+        Line::new(Style::Error, if is_breakpoint { "●" } else { " " })
+            .add(Style::Current, if is_current { "→ " } else { "  " })
+            .append(text)
     });
     lines.collect()
 }

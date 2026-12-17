@@ -2,7 +2,9 @@
 
 use ratatui::style::{Color, Modifier, Style as Look};
 
-use crate::text::{Line, Style};
+use crate::text::{Line, Style, Target};
+
+pub const SELECTED: Look = Look::new().add_modifier(Modifier::REVERSED);
 
 pub fn look(style: Style) -> Look {
     let plain = Look::new();
@@ -24,8 +26,21 @@ pub fn look(style: Style) -> Look {
 }
 
 pub fn paint(line: &Line) -> ratatui::text::Line<'_> {
+    paint_selected(line, None)
+}
+
+/// Draw a line with what is selected as a solid bar.
+pub fn paint_selected(line: &Line, selected: Option<Target>) -> ratatui::text::Line<'_> {
     let spans = line.spans.iter();
     spans
-        .map(|span| ratatui::text::Span::styled(span.text.as_str(), look(span.style)))
+        .map(|span| {
+            let is_selected = selected.is_some() && span.target == selected;
+            let look = if is_selected {
+                SELECTED
+            } else {
+                look(span.style)
+            };
+            ratatui::text::Span::styled(span.text.as_str(), look)
+        })
         .collect()
 }
