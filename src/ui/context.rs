@@ -2,7 +2,7 @@
 
 use ratatui::layout::Rect;
 
-use super::layout::{Axis, Layout};
+use super::layout::{Axis, Layout, Part};
 use super::select::{Pane, View};
 use crate::branch;
 use crate::session::Session;
@@ -90,7 +90,7 @@ impl Sizes<'_> {
                 for (part, height) in parts.iter().zip(self.heights(parts, width, height)) {
                     let height = height as u16;
                     if height > 0 {
-                        self.arrange(part, Rect { y, height, ..area }, found, borders);
+                        self.arrange(&part.layout, Rect { y, height, ..area }, found, borders);
                     }
                     y += height;
                 }
@@ -105,7 +105,7 @@ impl Sizes<'_> {
                         x += 1;
                     }
                     let width = width as u16;
-                    self.arrange(part, Rect { x, width, ..area }, found, borders);
+                    self.arrange(&part.layout, Rect { x, width, ..area }, found, borders);
                     x += width;
                 }
             }
@@ -113,42 +113,30 @@ impl Sizes<'_> {
     }
 
     /// The same layout, with parts below each other that are too narrow side by side.
+    /// In that case all sizes are automatic.
     pub fn fit(&self, layout: &Layout, width: usize) -> Layout {
+        match least_width(self.session, layout, false) <= width {
+            true => layout.clone(),
+            false => self.stack(&layout.automatic(), width),
+        }
+    }
+
+    fn stack(&self, layout: &Layout, width: usize) -> Layout {
         let Layout::Split(axis, parts) = layout else {
             return layout.clone();
         };
-        let least: usize = parts.iter().map(|part| self.least_width(part, true)).sum();
-        let is_row = *axis == Axis::Across && least + parts.len() - 1 <= width;
+        let least = parts
+            .iter()
+            .map(|part| least_width(self.session, &part.layout, true));
+        let is_row = *axis == Axis::Across && least.sum::<usize>() + parts.len() - 1 <= width;
         let widths = match is_row {
             true => self.widths(parts, width, None),
             false => vec![width; parts.len()],
         };
         let parts = parts.iter().zip(widths);
-        let parts = parts.map(|(part, width)| self.fit(part, width));
+        let parts = parts.map(|(part, width)| self.stack(&part.layout, width));
         let axis = if is_row { Axis::Across } else { Axis::Down };
         Layout::split(axis, parts.collect())
-    }
-
-    /// The columns that values need. If it is not settled yet what goes side by side,
-    /// it may as well go below each other.
-    fn least_width(&self, layout: &Layout, is_open: bool) -> usize {
-        let word = view::word(&self.session.engine, 0).len();
-        match layout {
-            Layout::Pane(pane) => match pane {
-                Pane::Registers => register_width(self.session),
-                Pane::Stack => 2 * word + 2,
-                Pane::Code => word + 22,
-                Pane::Watch => word + 18,
-                Pane::Output => 30,
-            },
-            Layout::Split(axis, parts) => {
-                let widths = parts.iter().map(|part| self.least_width(part, is_open));
-                match axis {
-                    Axis::Across if !is_open => widths.sum::<usize>() + parts.len() - 1,
-                    _ => widths.max().unwrap_or(0),
-                }
-            }
-        }
     }
 
     /// The columns that show everything there is to show.
@@ -163,7 +151,7 @@ impl Sizes<'_> {
                 Pane::Output => 80,
             },
             Layout::Split(axis, parts) => {
-                let widths = parts.iter().map(|part| self.full_width(part));
+                let widths = parts.iter().map(|part| self.full_width(&part.layout));
                 match axis {
                     Axis::Down => widths.max().unwrap_or(0),
                     Axis::Across => widths.sum::<usize>() + parts.len() - 1,
@@ -175,21 +163,36 @@ impl Sizes<'_> {
     /// Divide columns among parts with lines between them. There have to be enough
     /// for the least that each part needs. The height is None until it is settled
     /// what goes side by side.
-    fn widths(&self, parts: &[Layout], width: usize, height: Option<usize>) -> Vec<usize> {
+    fn widths(&self, parts: &[Part], width: usize, height: Option<usize>) -> Vec<usize> {
         let least = |is_open| -> Vec<usize> {
             let parts = parts.iter();
-            parts.map(|part| self.least_width(part, is_open)).collect()
+            parts
+                .map(|part| least_width(self.session, &part.layout, is_open))
+                .collect()
         };
         // Stacking within a part is only for when there is no other way
         let mut least = match least(false) {
             widths if widths.iter().sum::<usize>() + parts.len() - 1 <= width => widths,
             _ => least(true),
         };
+        let chosen = parts
+            .iter()
+            .filter_map(|part| part.size.filter(|size| *size > 0));
+        let chosen: Vec<_> = chosen.map(usize::from).collect();
+        if !chosen.is_empty() {
+            let average = chosen.iter().sum::<usize>().div_ceil(chosen.len());
+            let weight = |part: &Part| match part.size {
+                None | Some(0) => average,
+                Some(size) => usize::from(size),
+            };
+            let weights: Vec<_> = parts.iter().map(weight).collect();
+            return divide((width + 1).saturating_sub(parts.len()), &weights, &least);
+        }
         // Rather than being too long, registers take several columns if they can
         if let Some(height) = height
             && let Some(i) = parts
                 .iter()
-                .position(|part| *part == Layout::from(Pane::Registers))
+                .position(|part| part.layout == Layout::from(Pane::Registers))
         {
             let step = least[i] + GAP;
             let spare = (width + 1).saturating_sub(parts.len() + least.iter().sum::<usize>());
@@ -202,7 +205,7 @@ impl Sizes<'_> {
         }
         let wishes = parts.iter().zip(&least);
         let wishes: Vec<_> = wishes
-            .map(|(part, least)| self.full_width(part).saturating_sub(*least))
+            .map(|(part, least)| self.full_width(&part.layout).saturating_sub(*least))
             .collect();
         let wished: usize = wishes.iter().sum();
         let left = (width + 1).saturating_sub(parts.len() + least.iter().sum::<usize>());
@@ -225,11 +228,19 @@ impl Sizes<'_> {
             Layout::Pane(pane) => self.need_of_pane(*pane, width, height),
             Layout::Split(axis, parts) => {
                 let needs = match axis {
-                    Axis::Down => self.needs(parts, width, height),
+                    Axis::Down => {
+                        let mut needs = self.needs(parts, width, height);
+                        for (need, part) in needs.iter_mut().zip(parts) {
+                            let size = part.size.filter(|size| *size > 0);
+                            need.most = size.map_or(need.most, |n| need.least.max(n.into()));
+                        }
+                        needs
+                    }
                     Axis::Across => {
                         let widths = self.widths(parts, width, Some(height));
                         let parts = parts.iter().zip(widths);
-                        parts.map(|(part, w)| self.need(part, w, height)).collect()
+                        let needs = parts.map(|(part, w)| self.need(&part.layout, w, height));
+                        needs.collect()
                     }
                 };
                 let most = needs.iter().map(|need| need.most);
@@ -293,10 +304,11 @@ impl Sizes<'_> {
 
     /// What each part of a column needs. Registers use more columns if they would
     /// otherwise leave too little room for the rest.
-    fn needs(&self, parts: &[Layout], width: usize, height: usize) -> Vec<Need> {
-        let needs = parts.iter().map(|part| self.need(part, width, height));
+    fn needs(&self, parts: &[Part], width: usize, height: usize) -> Vec<Need> {
+        let needs = parts.iter();
+        let needs = needs.map(|part| self.need(&part.layout, width, height));
         let mut needs: Vec<_> = needs.collect();
-        let has_registers = |part: &Layout| part.panes().contains(&Pane::Registers);
+        let has_registers = |part: &Part| part.layout.panes().contains(&Pane::Registers);
         if let Some(i) = parts.iter().position(has_registers) {
             let others = needs.iter().enumerate().filter(|(j, _)| *j != i);
             let others = others.map(|(_, need)| match need.rank {
@@ -304,55 +316,195 @@ impl Sizes<'_> {
                 _ => need.most,
             });
             let left = height.saturating_sub(others.sum());
-            needs[i] = self.need(&parts[i], width, left);
+            needs[i] = self.need(&parts[i].layout, width, left);
         }
         needs
     }
 
-    /// Divide rows among the parts of a column. The least important ones are the
-    /// first to shrink and then to go, which is a height of 0.
-    fn heights(&self, parts: &[Layout], width: usize, height: usize) -> Vec<usize> {
+    /// Divide rows among the parts of a column, some of which may get none.
+    fn heights(&self, parts: &[Part], width: usize, height: usize) -> Vec<usize> {
         let needs = self.needs(parts, width, height);
+        self.chosen_heights(parts, &needs, height)
+            .unwrap_or_else(|| automatic_heights(&needs, height))
+    }
+
+    /// The rows that the user chose for the parts of a column, if so and if they fit.
+    /// Registers and watched memory keep them, and the others share the rest.
+    fn chosen_heights(&self, parts: &[Part], needs: &[Need], height: usize) -> Option<Vec<usize>> {
+        let sizes = parts.iter().filter_map(|part| part.size);
+        let chosen: usize = sizes.map(usize::from).sum();
+        if chosen == 0 {
+            return None;
+        }
+        let is_needed = |part: &Part| {
+            let mut panes = part.layout.panes().into_iter();
+            panes.any(|pane| pane == Pane::Output || self.view.favored == Some(pane))
+        };
+        let is_elastic = |i: usize| needs[i].grows && parts[i].size.is_some_and(|size| size > 0);
+        let mut heights = vec![0; parts.len()];
+        let mut least = vec![0; parts.len()];
+        for (i, part) in parts.iter().enumerate() {
+            match part.size.map(usize::from) {
+                // There was no room for it, but it has to be there now
+                Some(0) if is_needed(part) => heights[i] = needs[i].least,
+                Some(0) => {}
+                Some(size) => {
+                    let fewest = least_height(&part.layout).min(size.max(2));
+                    match is_elastic(i) {
+                        true => least[i] = fewest,
+                        false => heights[i] = size.max(fewest),
+                    }
+                }
+                None => heights[i] = needs[i].least,
+            }
+        }
+        let used = heights.iter().chain(&least).sum();
+        let mut room = height.checked_sub(used)?;
+        let mut take = |wanted: usize| {
+            let rows = room.min(wanted);
+            room -= rows;
+            rows
+        };
+        // What was not there when the sizes were chosen
+        for (i, part) in parts.iter().enumerate() {
+            if part.size.is_none() {
+                heights[i] += take(needs[i].most - needs[i].least);
+            }
+        }
+        // There may be more rows now than there were then
         let mut order: Vec<usize> = (0..parts.len()).collect();
         order.sort_by_key(|i| needs[*i].rank);
-        let mut heights = vec![0; parts.len()];
-        let mut room = height;
-        for (n, &i) in order.iter().enumerate() {
-            let need = needs[i];
-            let later = order[n + 1..].iter().map(|j| needs[*j]);
-            let later = later.map(|n| if n.is_firm { n.most } else { n.least });
-            let reserved = match need.is_firm || need.rank == OUTPUT_RANK {
-                true => 0,
-                false => later.sum(),
-            };
-            let mut rows = room.saturating_sub(reserved).clamp(need.least, need.most);
-            if need.rank == OUTPUT_RANK {
-                rows = rows.min(room);
+        let mut more = height.saturating_sub(chosen);
+        for i in order {
+            if parts[i].size == Some(0) && heights[i] == 0 && needs[i].least <= more {
+                heights[i] = take(needs[i].most.min(more));
+                more -= heights[i];
             }
-            if rows > room {
-                break; // Nothing for the ones after this one either
-            }
-            heights[i] = rows;
-            room -= rows;
         }
 
-        let is_shown = |i: &&usize| heights[**i] > 0;
-        let mut growing: Vec<usize> = match order.first() {
-            Some(first) if needs[*first].rank == OUTPUT_RANK => vec![*first],
-            _ => {
-                let shown = order.iter().filter(is_shown);
-                shown.filter(|i| needs[**i].grows).copied().collect()
-            }
-        };
-        if growing.is_empty() {
-            growing.extend(order.iter().rfind(is_shown));
+        let elastic: Vec<usize> = (0..parts.len()).filter(|i| is_elastic(*i)).collect();
+        if elastic.is_empty() {
+            let last = heights.iter().rposition(|rows| *rows > 0)?;
+            heights[last] += room;
+            return Some(heights);
         }
-        let shares = split_evenly(room, growing.len());
-        for (i, share) in growing.into_iter().zip(shares) {
-            heights[i] += share;
+        let weights: Vec<_> = elastic.iter().filter_map(|i| parts[*i].size).collect();
+        let weights: Vec<_> = weights.into_iter().map(usize::from).collect();
+        let least: Vec<_> = elastic.iter().map(|i| least[*i]).collect();
+        let rows = room + least.iter().sum::<usize>();
+        for (i, rows) in elastic.into_iter().zip(divide(rows, &weights, &least)) {
+            heights[i] = rows;
         }
-        heights
+        Some(heights)
     }
+}
+
+/// The columns that values need. If it is not settled yet what goes side by side,
+/// it may as well go below each other.
+pub fn least_width(session: &Session, layout: &Layout, is_open: bool) -> usize {
+    let word = view::word(&session.engine, 0).len();
+    match layout {
+        Layout::Pane(pane) => match pane {
+            Pane::Registers => register_width(session),
+            Pane::Stack => 2 * word + 2,
+            Pane::Code => word + 22,
+            Pane::Watch => word + 18,
+            Pane::Output => 30,
+        },
+        Layout::Split(axis, parts) => {
+            let widths = parts.iter();
+            let widths = widths.map(|part| least_width(session, &part.layout, is_open));
+            match axis {
+                Axis::Across if !is_open => widths.sum::<usize>() + parts.len() - 1,
+                _ => widths.max().unwrap_or(0),
+            }
+        }
+    }
+}
+
+/// The rows in which something of every panel can be seen.
+pub fn least_height(layout: &Layout) -> usize {
+    match layout {
+        Layout::Pane(Pane::Output) => 3,
+        Layout::Pane(_) => 2,
+        Layout::Split(axis, parts) => {
+            let heights = parts.iter().map(|part| least_height(&part.layout));
+            match axis {
+                Axis::Down => heights.sum(),
+                Axis::Across => heights.max().unwrap_or(0),
+            }
+        }
+    }
+}
+
+/// Divide rows among the parts of a column. The least important ones are the first
+/// to shrink and then to go, which is a height of 0.
+fn automatic_heights(needs: &[Need], height: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..needs.len()).collect();
+    order.sort_by_key(|i| needs[*i].rank);
+    let mut heights = vec![0; needs.len()];
+    let mut room = height;
+    for (n, &i) in order.iter().enumerate() {
+        let need = needs[i];
+        let later = order[n + 1..].iter().map(|j| needs[*j]);
+        let later = later.map(|n| if n.is_firm { n.most } else { n.least });
+        let reserved = match need.is_firm || need.rank == OUTPUT_RANK {
+            true => 0,
+            false => later.sum(),
+        };
+        let mut rows = room.saturating_sub(reserved).clamp(need.least, need.most);
+        if need.rank == OUTPUT_RANK {
+            rows = rows.min(room);
+        }
+        if rows > room {
+            break; // Nothing for the ones after this one either
+        }
+        heights[i] = rows;
+        room -= rows;
+    }
+
+    let is_shown = |i: &&usize| heights[**i] > 0;
+    let mut growing: Vec<usize> = match order.first() {
+        Some(first) if needs[*first].rank == OUTPUT_RANK => vec![*first],
+        _ => {
+            let shown = order.iter().filter(is_shown);
+            shown.filter(|i| needs[**i].grows).copied().collect()
+        }
+    };
+    if growing.is_empty() {
+        growing.extend(order.iter().rfind(is_shown));
+    }
+    let shares = split_evenly(room, growing.len());
+    for (i, share) in growing.into_iter().zip(shares) {
+        heights[i] += share;
+    }
+    heights
+}
+
+/// Divide a number in proportion to some weights, with at least so much for each.
+/// It has to be enough for that.
+fn divide(total: usize, weights: &[usize], least: &[usize]) -> Vec<usize> {
+    let all = || 0..weights.len();
+    let mut result: Vec<Option<usize>> = vec![None; weights.len()];
+    let (mut room, mut weight) = (total, weights.iter().sum::<usize>());
+    // Those that would get too little come first
+    while let Some(i) =
+        all().find(|i| result[*i].is_none() && weights[*i] * room < least[*i] * weight)
+    {
+        result[i] = Some(least[i]);
+        room = room.saturating_sub(least[i]);
+        weight -= weights[i];
+    }
+    let shares = result.into_iter().zip(weights).map(|(fixed, own)| {
+        fixed.unwrap_or_else(|| {
+            // Going by what is left spreads out the rounding
+            let share = (room * own).checked_div(weight).unwrap_or(0);
+            room -= share;
+            weight -= own;
+            share
+        })
+    });
+    shares.collect()
 }
 
 /// A number in so many parts that add up to it.
@@ -449,6 +601,15 @@ pub fn title(name: Line, width: usize) -> Line {
         .append(name)
         .add(Style::Dim, format!(" {}", "─".repeat(end)))
         .truncate(width)
+}
+
+/// Whether a title has its rule in this column, and not the name.
+pub fn is_rule(title: &Line, column: usize) -> bool {
+    title
+        .to_string()
+        .chars()
+        .nth(column)
+        .is_none_or(|c| c == '─')
 }
 
 /// General registers in as few columns as fit in `rows`, or else as many as fit
@@ -652,6 +813,7 @@ mod tests {
             (width, height) in (0..220u16, 0..90u16),
             (favored, zoomed) in (0..5usize, 0..5usize),
             (has_watch, printed) in (any::<bool>(), 0..60usize),
+            chosen in prop::collection::vec((0..5usize, 0..5usize, any::<u64>()), 0..4),
         ) {
             let mut session = Session::new().unwrap();
             session.exec(&format!("arch {arch}"));
@@ -663,6 +825,16 @@ mod tests {
             for (pane, side) in moves {
                 let side = [Side::Left, Side::Right, Side::Above, Side::Below][side];
                 layout.shift(Pane::ALL[pane], side, None);
+            }
+            for (one, other, sizes) in chosen {
+                if let Some(divider) = layout.between(Pane::ALL[one], Pane::ALL[other]) {
+                    // Some of them 0 and some automatic
+                    layout.choose_sizes(&divider, |part| {
+                        let pane = part.layout.panes()[0] as u32;
+                        let size = (sizes >> (pane * 8)) as u8;
+                        size.checked_sub(50).map(|size| u16::from(size.saturating_sub(50)))
+                    });
+                }
             }
             if !has_watch {
                 layout = layout.without(Pane::Watch);
@@ -689,7 +861,12 @@ mod tests {
             let panels = areas.iter().filter(|(pane, _)| *pane != Pane::Output);
             for (pane, area) in panels {
                 prop_assert!(area.height >= 2, "{pane:?} {area:?}");
+                let least = least_width(&session, &(*pane).into(), false);
+                prop_assert!(usize::from(area.width) >= least.min(width.into()), "{pane:?} {area:?}");
             }
+            // The prompt, and something above it
+            let rows = output.map_or(0, |(_, area)| area.height);
+            prop_assert!(rows >= height.min(2), "{layout:?}");
             let all: Vec<Rect> = areas.iter().map(|(_, area)| *area).chain(borders).collect();
             let mut cells = 0;
             for (i, area) in all.iter().enumerate() {

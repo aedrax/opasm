@@ -5,6 +5,7 @@ mod edit;
 mod layout;
 mod mouse;
 mod prompt;
+mod resize;
 mod select;
 mod theme;
 
@@ -86,11 +87,14 @@ pub struct App {
     layout: Layout,
     /// The layout was just changed.
     is_rearranged: bool,
+    /// The terminal is too narrow for the layout, so it looks different.
+    is_stacked: bool,
     /// The panel that has the screen to itself, apart from a little output.
     zoomed: Option<Pane>,
     /// What was where when it was last drawn. The panels do not include the output.
     panels: Vec<Panel>,
     output: Rect,
+    output_title: Line,
     prompt_row: u16,
     drag: Option<Drag>,
     /// The value being entered, in place of the prompt.
@@ -112,9 +116,11 @@ impl App {
             view: View::default(),
             layout: Layout::default(),
             is_rearranged: false,
+            is_stacked: false,
             zoomed: None,
             panels: Vec::new(),
             output: Rect::default(),
+            output_title: Line::default(),
             prompt_row: 0,
             drag: None,
             edit: None,
@@ -194,8 +200,7 @@ impl App {
             }
             return;
         }
-        let was_dragging = self.drag.take().is_some();
-        if was_dragging && key.code == KeyCode::Esc {
+        if self.cancel_drag() && key.code == KeyCode::Esc {
             return;
         }
         if self.edit.is_some() {
@@ -301,6 +306,12 @@ impl App {
         }
     }
 
+    fn warn(&mut self, text: impl std::fmt::Display) {
+        self.fresh = 0;
+        self.scroll = 0;
+        self.print(Line::new(Style::Warning, format!("warning: {text}")));
+    }
+
     fn print(&mut self, line: Line) {
         self.log.push_back(line);
         self.fresh += 1;
@@ -338,6 +349,12 @@ impl App {
     fn hidden(&self) -> Option<Pane> {
         let has_watch = !self.session.watches.is_empty();
         (!has_watch).then_some(Pane::Watch)
+    }
+
+    /// The first row of a panel.
+    fn title_of(&self, pane: Pane) -> &Line {
+        let panel = self.panels.iter().find(|panel| panel.pane == pane);
+        panel.map_or(&self.output_title, |panel| &panel.title)
     }
 
     /// The panel that keys go to.
@@ -393,6 +410,11 @@ impl App {
             KeyCode::F(2) if pane == Pane::Code => return self.activate(),
             KeyCode::F(_) => return self.press(key, event),
             KeyCode::Enter | KeyCode::Char(' ') => return self.activate(),
+            // Nothing to execute starts with these
+            KeyCode::Char('+' | '=') => return self.grow(Axis::Down, 1),
+            KeyCode::Char('-') => return self.grow(Axis::Down, -1),
+            KeyCode::Char('>') => return self.grow(Axis::Across, 2),
+            KeyCode::Char('<') => return self.grow(Axis::Across, -2),
             // The start of something to execute
             KeyCode::Char(_) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => {
                 self.view.leave();
@@ -570,11 +592,9 @@ impl App {
             self.panels.push(panel);
         }
         self.view.reveal = false;
-        if std::mem::take(&mut self.is_rearranged) && layout != wanted {
-            self.fresh = 0;
-            self.scroll = 0;
-            let text = "warning: Too narrow for all these columns, so some are stacked for now";
-            self.print(Line::new(Style::Warning, text));
+        self.is_stacked = layout.automatic() != wanted.automatic();
+        if std::mem::take(&mut self.is_rearranged) && self.is_stacked {
+            self.warn("Too narrow for all these columns, so some are stacked for now");
         }
         let pane = self.view.pane();
         if self.panels.iter().all(|panel| Some(panel.pane) != pane) {
@@ -646,8 +666,8 @@ impl App {
         if self.zoomed == Some(Pane::Output) {
             name = name.add(Style::Plain, ", zoomed");
         }
-        let title = context::title(name, width);
-        let lines: Text = iter::once(&title)
+        self.output_title = context::title(name, width);
+        let lines: Text = iter::once(&self.output_title)
             .chain(&output)
             .map(theme::paint)
             .collect();
@@ -750,6 +770,7 @@ impl App {
             keys.extend(home.iter().map(|home| ("Home", home.as_str())));
             keys.extend([("Ctrl+G", "go to"), ("F4", zoom), ("Esc", "prompt")]);
             keys.extend([("Tab", "next"), ("Shift+Arrows", "arrange")]);
+            keys.push(("+-<>", "resize"));
             keys.extend([("F3", "layout"), ("F7", "step"), ("F9", "run")]);
         } else {
             keys.extend([("F1", "help"), ("F2", "break"), ("F3", "layout")]);

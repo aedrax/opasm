@@ -52,14 +52,28 @@ impl Side {
 pub enum Layout {
     Pane(Pane),
     /// At least two parts. None of them is split along the same axis.
-    Split(Axis, Vec<Layout>),
+    Split(Axis, Vec<Part>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    pub layout: Layout,
+    /// The rows or columns it had when the user last changed the sizes next to each
+    /// other here, which is 0 if there was no room for it. None is for automatic.
+    pub size: Option<u16>,
 }
 
 use Axis::{Across, Down};
 use Layout::Split;
 
 fn split<const N: usize>(axis: Axis, parts: [Layout; N]) -> Layout {
-    Split(axis, parts.into())
+    Split(axis, parts.map(Part::from).into())
+}
+
+impl From<Layout> for Part {
+    fn from(layout: Layout) -> Self {
+        Part { layout, size: None }
+    }
 }
 
 impl From<Pane> for Layout {
@@ -77,7 +91,7 @@ impl Default for Layout {
 impl Layout {
     /// Parts along an axis, without any pointless splits.
     pub fn split(axis: Axis, parts: Vec<Layout>) -> Self {
-        let mut layout = Split(axis, parts);
+        let mut layout = Split(axis, parts.into_iter().map(Part::from).collect());
         layout.tidy();
         layout
     }
@@ -100,8 +114,24 @@ impl Layout {
         ]
     }
 
-    /// The ready-made layout after this one, or the first one if this is none.
+    /// The same layout with automatic sizes.
+    pub fn automatic(&self) -> Self {
+        match self {
+            Layout::Pane(_) => self.clone(),
+            Split(axis, parts) => {
+                let parts = parts.iter().map(|part| part.layout.automatic().into());
+                Split(*axis, parts.collect())
+            }
+        }
+    }
+
+    /// The same layout with automatic sizes. If it has them already, the ready-made
+    /// one after it, or the first one if it is none of them.
     pub fn next(&self) -> Self {
+        let automatic = self.automatic();
+        if automatic != *self {
+            return automatic;
+        }
         let mut presets = Self::presets();
         let here = presets.iter().position(|preset| preset == self);
         presets.rotate_left(here.map_or(0, |i| i + 1) % 3);
@@ -113,8 +143,70 @@ impl Layout {
     pub fn panes(&self) -> Vec<Pane> {
         match self {
             Layout::Pane(pane) => vec![*pane],
-            Split(_, parts) => parts.iter().flat_map(Layout::panes).collect(),
+            Split(_, parts) => parts.iter().flat_map(|part| part.layout.panes()).collect(),
         }
+    }
+
+    /// The row or column in which two panels are in different parts, and these parts.
+    pub fn between(&self, one: Pane, other: Pane) -> Option<Divider> {
+        let (mut path, other) = (self.path(one)?, self.path(other)?);
+        let depth = path.iter().zip(&other).position(|(a, b)| a != b)?;
+        let (one, other) = (path[depth], other[depth]);
+        path.truncate(depth);
+        Some(Divider { path, one, other })
+    }
+
+    /// The axis and the parts of the row or column that this is in.
+    pub fn around(&self, divider: &Divider) -> Option<(Axis, &[Part])> {
+        self.split_at(&divider.path)
+    }
+
+    fn split_at(&self, path: &[usize]) -> Option<(Axis, &[Part])> {
+        match (path.split_first(), self) {
+            (Some((index, rest)), Split(_, parts)) => parts.get(*index)?.layout.split_at(rest),
+            (None, Split(axis, parts)) => Some((*axis, parts)),
+            _ => None,
+        }
+    }
+
+    /// Choose the sizes of all parts of the row or column that this is in, and of those
+    /// around it that go the same way.
+    pub fn choose_sizes(&mut self, divider: &Divider, size: impl Fn(&Part) -> Option<u16>) {
+        let Some((axis, _)) = self.around(divider) else {
+            return;
+        };
+        for depth in 0..=divider.path.len() {
+            if let Split(found, parts) = self.at(&divider.path[..depth])
+                && *found == axis
+            {
+                for part in parts {
+                    part.size = size(part);
+                }
+            }
+        }
+    }
+
+    /// Make one part larger and the other one smaller by this much.
+    pub fn resize(&mut self, divider: &Divider, by: i32) {
+        if let Split(_, parts) = self.at(&divider.path) {
+            for (i, by) in [(divider.one, by), (divider.other, -by)] {
+                let size = &mut parts[i].size;
+                *size = size.map(|size| (i32::from(size) + by).clamp(0, u16::MAX.into()) as u16);
+            }
+        }
+    }
+
+    /// The closest panel that a panel shares a row or column with, of those that pass.
+    /// Rather one after it than one before.
+    pub fn closest(&self, pane: Pane, axis: Axis, passes: impl Fn(Pane) -> bool) -> Option<Pane> {
+        let path = self.path(pane)?;
+        (0..path.len()).rev().find_map(|depth| {
+            let (found, parts) = self.split_at(&path[..depth])?;
+            let (before, after) = (&parts[..path[depth]], &parts[path[depth] + 1..]);
+            let others = after.iter().chain(before.iter().rev());
+            let mut panes = others.flat_map(|part| part.layout.panes());
+            panes.find(|pane| found == axis && passes(*pane))
+        })
     }
 
     /// The layout without a panel.
@@ -138,15 +230,47 @@ impl Layout {
 
     /// Move a panel one step: past its neighbor, out of the row or column it is in,
     /// next to its neighbor, or to the edge of everything. A hidden panel is nobody's
-    /// neighbor, but stays near its own.
+    /// neighbor.
     pub fn shift(&mut self, pane: Pane, side: Side, hidden: Option<Pane>) {
-        let spot = hidden.and_then(|hidden| Some((hidden, self.neighbor(hidden)?)));
-        if let Some((hidden, _)) = spot {
-            *self = self.without(hidden);
+        match hidden {
+            Some(hidden) => self.change_without(hidden, |layout| layout.shift_visible(pane, side)),
+            None => self.shift_visible(pane, side),
         }
-        self.shift_visible(pane, side);
-        if let Some((hidden, (beside, side))) = spot {
+    }
+
+    /// Make sure that the rows and columns stay the same without a hidden panel. They
+    /// don't if it is next to several panels that would then join those around them.
+    pub fn separate(&mut self, hidden: Pane) {
+        let path = self.path(hidden).unwrap_or_default();
+        let parents = path.split_last().map_or(&[][..], |(_, parents)| parents);
+        if let Some((_, parts)) = self.split_at(parents)
+            && parts.len() == 2
+            && parts.iter().any(|part| matches!(part.layout, Split(..)))
+        {
+            self.change_without(hidden, |_| {});
+        }
+    }
+
+    /// Change the layout as if a hidden panel was not there. It stays near one that it
+    /// was next to.
+    fn change_without(&mut self, hidden: Pane, change: impl FnOnce(&mut Self)) {
+        let spot = self.neighbor(hidden);
+        *self = self.without(hidden);
+        change(self);
+        if let Some((beside, side)) = spot {
             self.place(hidden, Some(beside), side);
+            self.give_back(hidden, beside);
+        }
+    }
+
+    /// Return the room that a hidden panel got from the one it was put next to.
+    fn give_back(&mut self, hidden: Pane, beside: Pane) {
+        if let Some(divider) = self.between(hidden, beside)
+            && let Split(_, parts) = self.at(&divider.path)
+            && let Some(size) = parts[divider.one].size.take()
+            && let Some(rest) = &mut parts[divider.other].size
+        {
+            *rest = rest.saturating_add(size);
         }
     }
 
@@ -159,7 +283,7 @@ impl Layout {
             Side::Left | Side::Above => index.wrapping_sub(1),
             Side::Right | Side::Below => index + 1,
         };
-        let is_along = |part: &Layout| matches!(part, Split(axis, _) if *axis == side.axis());
+        let is_along = |layout: &Layout| matches!(layout, Split(axis, _) if *axis == side.axis());
         let holder = self.at(parents);
         if is_along(holder)
             && let Split(_, parts) = holder
@@ -196,9 +320,10 @@ impl Layout {
         let previous = parts[..index].last().map(|part| (part, after));
         let next = parts.get(index + 1).map(|part| (part, before));
         let sides = [previous, next].into_iter().flatten();
+        let sides = sides.map(|(part, side)| (part.layout.panes(), side));
         // Rather one that is as long as this one
-        let (part, side) = sides.min_by_key(|(part, _)| part.panes().len())?;
-        Some((*part.panes().first()?, side))
+        let (panes, side) = sides.min_by_key(|(panes, _)| panes.len())?;
+        Some((*panes.first()?, side))
     }
 
     /// Which part to take on each level to get to a panel.
@@ -206,7 +331,7 @@ impl Layout {
         match self {
             Layout::Pane(found) => (*found == pane).then(Vec::new),
             Split(_, parts) => parts.iter().enumerate().find_map(|(i, part)| {
-                let mut path = part.path(pane)?;
+                let mut path = part.layout.path(pane)?;
                 path.insert(0, i);
                 Some(path)
             }),
@@ -215,7 +340,7 @@ impl Layout {
 
     fn at(&mut self, path: &[usize]) -> &mut Layout {
         match (path.split_first(), self) {
-            (Some((index, rest)), Split(_, parts)) => parts[*index].at(rest),
+            (Some((index, rest)), Split(_, parts)) => parts[*index].layout.at(rest),
             (_, part) => part,
         }
     }
@@ -244,18 +369,50 @@ impl Layout {
             return;
         };
         let mut tidied = Vec::new();
+        let is_sized = parts.iter().any(|part| part.size.is_some());
         for mut part in std::mem::take(parts) {
-            part.tidy();
-            match part {
+            part.layout.tidy();
+            match part.layout {
                 Split(_, inner) if inner.is_empty() => {}
-                Split(inner_axis, inner) if inner_axis == *axis => tidied.extend(inner),
-                part => tidied.push(part),
+                Split(inner_axis, mut inner) if inner_axis == *axis => {
+                    if is_sized {
+                        divide_size(part.size, &mut inner);
+                    }
+                    tidied.extend(inner);
+                }
+                _ => tidied.push(part),
             }
         }
         *self = match tidied.len() {
-            1 => tidied.remove(0),
+            1 => tidied.remove(0).layout,
             _ => Split(*axis, tidied),
         };
+    }
+}
+
+/// What is between two parts of a row or column.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Divider {
+    /// Which part to take on each level to get to the row or column.
+    path: Vec<usize>,
+    pub one: usize,
+    pub other: usize,
+}
+
+/// Divide the size of something among its parts as they were, or else evenly.
+fn divide_size(size: Option<u16>, parts: &mut [Part]) {
+    let total: usize = parts
+        .iter()
+        .filter_map(|part| part.size)
+        .map(usize::from)
+        .sum();
+    let (count, size) = (parts.len(), size.map(usize::from));
+    for (i, part) in parts.iter_mut().enumerate() {
+        let new = size.and_then(|size| match total {
+            0 => Some((size + i) / count),
+            _ => Some((usize::from(part.size?) * size).div_ceil(total)),
+        });
+        part.size = new.map(|size| size as u16); // No more than the whole
     }
 }
 
@@ -267,13 +424,17 @@ mod tests {
     use proptest::prelude::*;
 
     /// "R/S" is a column and "R|S" a row of the panels with these first letters.
+    /// Sizes come after them, if there are any.
     fn text(layout: &Layout) -> String {
         match layout {
             Layout::Pane(pane) => format!("{pane:?}")[..1].to_owned(),
             Split(axis, parts) => {
                 let mark = if *axis == Down { "/" } else { "|" };
-                let parts: Vec<_> = parts.iter().map(text).collect();
-                format!("({})", parts.join(mark))
+                let parts = parts.iter().map(|part| match part.size {
+                    Some(size) => format!("{}{size}", text(&part.layout)),
+                    None => text(&part.layout),
+                });
+                format!("({})", parts.collect::<Vec<_>>().join(mark))
             }
         }
     }
@@ -337,12 +498,87 @@ mod tests {
         assert_eq!(own.next(), first);
     }
 
+    /// Choose sizes for everything next to each other where two panels part.
+    fn choose(layout: &mut Layout, one: Pane, other: Pane, sizes: &[(Pane, u16)]) {
+        let divider = layout.between(one, other).unwrap();
+        layout.choose_sizes(&divider, |part| {
+            let size = sizes
+                .iter()
+                .find(|(pane, _)| *pane == part.layout.panes()[0]);
+            size.map(|(_, size)| *size)
+        });
+    }
+
+    #[test]
+    fn sizes_stay_with_their_panels() {
+        let mut layout = Layout::default();
+        let sizes = [(Registers, 8), (Stack, 9), (Code, 10), (Output, 20)];
+        choose(&mut layout, Code, Output, &sizes);
+        assert_eq!(text(&layout), "(R8/S9/C10/W/O20)");
+        assert_eq!(text(&layout.without(Watch)), "(R8/S9/C10/O20)");
+        for (pane, beside, side, expected) in [
+            // It shares the room of the one it is dropped on
+            (Stack, Some(Output), Above, "(R8/C10/W/S10/O10)"),
+            (Stack, Some(Registers), Right, "((R|S)8/C10/W/O10)"),
+            (Stack, Some(Code), Below, "(R8/C5/S5/W/O10)"),
+            (Stack, None, Right, "((R8/C5/W/O10)|S)"),
+            (Stack, None, Below, "(R8/C5/W/O10/S)"),
+        ] {
+            layout.place(pane, beside, side);
+            assert_eq!(text(&layout), expected);
+        }
+        layout.shift(Code, Above, Some(Watch));
+        assert_eq!(text(&layout), "(C5/W/R8/O10/S)");
+        assert_eq!(text(&layout.automatic()), "(C/W/R/O/S)");
+    }
+
+    #[test]
+    fn a_hidden_panel_takes_no_room() {
+        let mut layout = Layout::default();
+        let sizes = [
+            (Registers, 8),
+            (Stack, 9),
+            (Code, 10),
+            (Watch, 3),
+            (Output, 20),
+        ];
+        choose(&mut layout, Code, Output, &sizes);
+        layout.shift(Code, Above, Some(Watch));
+        assert_eq!(text(&layout), "(R8/C10/W/S9/O20)");
+
+        // Without it, the two panels next to it would join the output
+        let mut layout = Layout::default();
+        layout.place(Stack, Some(Output), Right);
+        layout.place(Output, None, Below);
+        layout.place(Watch, Some(Registers), Left);
+        layout.place(Code, Some(Registers), Below);
+        layout.place(Stack, Some(Code), Below);
+        assert_eq!(text(&layout), "((W|(R/C/S))/O)");
+        layout.separate(Watch);
+        assert_eq!(text(&layout), "((W|R)/C/S/O)");
+        let before = layout.clone();
+        layout.separate(Watch);
+        assert_eq!(layout, before);
+    }
+
+    #[test]
+    fn ready_made_layouts_come_after_automatic_sizes() {
+        let mut layout = Layout::default();
+        layout.place(Code, None, Left);
+        let own = layout.clone();
+        choose(&mut layout, Code, Output, &[(Code, 40), (Registers, 60)]);
+        assert_eq!(text(&layout), "(C40|(R/S/W/O)60)");
+        assert_eq!(layout.next(), own);
+        assert_eq!(own.next(), Layout::default());
+    }
+
     fn is_tidy(layout: &Layout) -> bool {
         match layout {
             Layout::Pane(_) => true,
             Split(axis, parts) => {
+                let mut parts = parts.iter().map(|part| &part.layout);
                 let is_same = |part: &Layout| matches!(part, Split(other, _) if other == axis);
-                parts.len() > 1 && parts.iter().all(|part| is_tidy(part) && !is_same(part))
+                parts.len() > 1 && parts.all(|part| is_tidy(part) && !is_same(part))
             }
         }
     }
@@ -350,7 +586,8 @@ mod tests {
     proptest! {
         #[test]
         fn no_panel_is_ever_lost(
-            moves in prop::collection::vec((0..5usize, 0..6usize, 0..4usize, 0..3usize), 0..40),
+            moves in prop::collection::vec((0..5usize, 0..6usize, 0..4usize, 0..5usize), 0..40),
+            size in any::<u16>(),
         ) {
             let mut layout = Layout::default();
             for (pane, beside, side, how) in moves {
@@ -358,6 +595,19 @@ mod tests {
                 match how {
                     0 => layout.place(pane, Pane::ALL.get(beside).copied(), side),
                     1 => layout.shift(pane, side, None),
+                    2 => {
+                        let other = Pane::ALL[beside % 5];
+                        if let Some(divider) = layout.between(pane, other) {
+                            let width = |part: &Part| size.checked_sub(part.layout.panes().len() as u16);
+                            layout.choose_sizes(&divider, width);
+                            layout.resize(&divider, i32::from(size) / 2);
+                        }
+                    }
+                    3 => {
+                        let rest = layout.without(pane).automatic();
+                        layout.separate(pane);
+                        prop_assert_eq!(layout.without(pane).automatic(), rest);
+                    }
                     _ if pane != Watch => layout.shift(pane, side, Some(Watch)),
                     _ => layout = layout.next(),
                 }

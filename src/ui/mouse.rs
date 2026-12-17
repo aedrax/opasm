@@ -1,9 +1,11 @@
-//! Clicks, the wheel, and moving panels around.
+//! Clicks, the wheel, and moving panels and the lines between them.
 
 use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
-use super::layout::Side;
+use super::context::is_rule;
+use super::layout::{Axis, Side};
+use super::resize::Resize;
 use super::select::{self, Pane};
 use super::{App, Status};
 use crate::text::{Line, Style};
@@ -15,14 +17,19 @@ const GUTTER: u16 = 3;
 /// Dropping a panel this close to the edge of the screen puts it beside all others.
 const EDGE: u16 = 2;
 
-/// A panel that is being held by its title.
+/// Something that is being held.
 pub struct Drag {
-    pane: Pane,
     /// Where it was picked up. It is only a click until the mouse has moved.
     start: Position,
     has_moved: bool,
-    /// Where it would go now.
-    to: Option<Spot>,
+    held: Held,
+}
+
+enum Held {
+    /// A panel, and where it would go now.
+    Panel(Pane, Option<Spot>),
+    /// A line between panels, and the panel if it is in the title of one.
+    Line(Resize, Option<Pane>),
 }
 
 #[derive(Clone, Copy)]
@@ -37,7 +44,14 @@ impl Drag {
     /// What dropping it now would do.
     pub fn explain(&self) -> Line {
         let name = |pane: Pane| format!("{pane:?}").to_lowercase();
-        let Some(spot) = self.to else {
+        let (pane, to) = match &self.held {
+            Held::Panel(pane, to) => (*pane, to),
+            Held::Line(..) => {
+                let line = Line::new(Style::Plain, "Move the line to change the sizes");
+                return line.add(Style::Dim, "  (Esc cancels)");
+            }
+        };
+        let Some(spot) = to else {
             return Line::new(Style::Dim, "Drag it over another panel, or to an edge");
         };
         let side = match spot.side {
@@ -47,7 +61,7 @@ impl Drag {
             Side::Below => "below",
         };
         let other = spot.beside.map_or("everything".to_owned(), name);
-        Line::new(Style::Name, name(self.pane))
+        Line::new(Style::Name, name(pane))
             .add(Style::Plain, format!(" goes {side} "))
             .add(Style::Name, other)
             .add(Style::Dim, "  (Esc cancels)")
@@ -65,28 +79,8 @@ impl App {
             MouseEventKind::ScrollUp => self.wheel(at, -(WHEEL_ROWS as isize)),
             MouseEventKind::ScrollDown => self.wheel(at, WHEEL_ROWS as isize),
             MouseEventKind::Down(MouseButton::Left) => self.press_mouse(at),
-            MouseEventKind::Drag(MouseButton::Left) => {
-                let is_start = self.drag.as_ref().is_some_and(|drag| drag.start == at);
-                let to = self.spot(at);
-                if let Some(drag) = &mut self.drag
-                    && (drag.has_moved || !is_start)
-                {
-                    drag.has_moved = true;
-                    drag.to = to;
-                }
-            }
-            MouseEventKind::Up(MouseButton::Left) => {
-                let Some(drag) = self.drag.take() else {
-                    return;
-                };
-                if !drag.has_moved {
-                    self.click_title(drag.pane);
-                } else if let Some(spot) = drag.to {
-                    let mut layout = self.layout.clone();
-                    layout.place(drag.pane, spot.beside, spot.side);
-                    self.rearrange(layout);
-                }
-            }
+            MouseEventKind::Drag(MouseButton::Left) => self.drag_to(at),
+            MouseEventKind::Up(MouseButton::Left) => self.release_mouse(),
             _ => {}
         }
     }
@@ -98,17 +92,92 @@ impl App {
         }
     }
 
-    fn press_mouse(&mut self, at: Position) {
-        self.drag = None;
-        if let Some((pane, area)) = self.pane_at(at)
-            && area.y == at.y
+    fn drag_to(&mut self, at: Position) {
+        let Some(mut drag) = self.drag.take() else {
+            return;
+        };
+        drag.has_moved |= drag.start != at;
+        if drag.has_moved {
+            match &mut drag.held {
+                Held::Panel(pane, to) => *to = self.spot(*pane, at),
+                Held::Line(resize, _) => {
+                    let by = match resize.axis {
+                        Axis::Down => i32::from(at.y) - i32::from(drag.start.y),
+                        Axis::Across => i32::from(at.x) - i32::from(drag.start.x),
+                    };
+                    self.layout = resize.moved(by);
+                }
+            }
+        }
+        self.drag = Some(drag);
+    }
+
+    fn release_mouse(&mut self) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        match drag.held {
+            Held::Panel(pane, _) | Held::Line(_, Some(pane)) if !drag.has_moved => {
+                self.click_title(pane);
+            }
+            Held::Panel(pane, Some(spot)) => {
+                let mut layout = self.layout.clone();
+                layout.place(pane, spot.beside, spot.side);
+                self.rearrange(layout);
+            }
+            _ => {}
+        }
+    }
+
+    /// Let go of what is being held, and leave everything as it was before. Returns
+    /// whether there was anything.
+    pub(super) fn cancel_drag(&mut self) -> bool {
+        let drag = self.drag.take();
+        let is_held = drag.is_some();
+        if let Some(drag) = drag
+            && let Held::Line(resize, _) = drag.held
         {
-            self.drag = Some(Drag {
-                pane,
-                start: at,
-                has_moved: false,
-                to: None,
-            });
+            self.layout = resize.before;
+        }
+        is_held
+    }
+
+    /// What can be picked up here: a panel by its name, or a line between panels.
+    fn held_at(&self, at: Position) -> Option<Held> {
+        let next_to = |x: Option<u16>, y: Option<u16>| {
+            let (pane, _) = self.pane_at(Position::new(x?, y?))?;
+            Some(pane)
+        };
+        let Some((pane, area)) = self.pane_at(at) else {
+            let left = next_to(at.x.checked_sub(1), Some(at.y))?;
+            let right = next_to(at.x.checked_add(1), Some(at.y))?;
+            let resize = self.resize_between(Axis::Across, left, right)?;
+            return Some(Held::Line(resize, None));
+        };
+        if area.y != at.y {
+            return None;
+        }
+        let above = at.y.checked_sub(1);
+        // There may be a line between columns right above
+        let above = next_to(Some(at.x), above).or_else(|| next_to(at.x.checked_sub(1), above));
+        let is_rule = is_rule(self.title_of(pane), usize::from(at.x - area.x));
+        let resize = match above {
+            Some(above) if is_rule => self.resize_between(Axis::Down, above, pane),
+            _ => None,
+        };
+        Some(match resize {
+            Some(resize) => Held::Line(resize, Some(pane)),
+            None => Held::Panel(pane, None),
+        })
+    }
+
+    fn press_mouse(&mut self, at: Position) {
+        self.drag = self.held_at(at).map(|held| Drag {
+            start: at,
+            has_moved: false,
+            held,
+        });
+        if self.drag.is_some() {
             return;
         }
         let Some(panel) = self.panels.iter().find(|panel| panel.area.contains(at)) else {
@@ -158,8 +227,7 @@ impl App {
     }
 
     /// Where the panel being dragged goes if it is dropped here.
-    fn spot(&self, at: Position) -> Option<Spot> {
-        let pane = self.drag.as_ref()?.pane;
+    fn spot(&self, pane: Pane, at: Position) -> Option<Spot> {
         if self.zoomed.is_some() || self.panels.is_empty() {
             return None; // There is nothing to see it next to
         }
@@ -195,6 +263,9 @@ impl App {
 
     /// The part of the screen that a dragged panel would take.
     pub(super) fn drop_area(&self) -> Option<Rect> {
-        Some(self.drag.as_ref()?.to?.area)
+        match self.drag.as_ref()?.held {
+            Held::Panel(_, to) => Some(to?.area),
+            Held::Line(..) => None,
+        }
     }
 }

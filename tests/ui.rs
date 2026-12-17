@@ -100,6 +100,23 @@ impl Screen {
         self.mouse(MouseEventKind::Up(MouseButton::Left), column, row);
     }
 
+    /// Move the mouse from one place to another with the button held.
+    fn pull(&mut self, from: (usize, usize), to: (usize, usize)) {
+        self.mouse(MouseEventKind::Down(MouseButton::Left), from.0, from.1);
+        self.mouse(MouseEventKind::Drag(MouseButton::Left), to.0, to.1);
+    }
+
+    /// The row of a panel's title.
+    fn row_of(&mut self, panel: &str) -> usize {
+        self.find(&format!(" {panel}")).1
+    }
+
+    /// Where the first line between columns is.
+    fn border(&mut self) -> usize {
+        let top = self.rows()[0].clone();
+        top.chars().position(|c| c == '│').unwrap()
+    }
+
     fn shift(&mut self, code: KeyCode) {
         self.buffer();
         let key = KeyEvent::new(code, KeyModifiers::SHIFT);
@@ -1286,6 +1303,185 @@ fn values_are_whole_side_by_side() {
 }
 
 #[test]
+fn lines_below_each_other_can_be_dragged() {
+    let mut screen = Screen::new(session("x64"), 100, 50);
+    let names = ["registers:x64", "stack", "code:x64", "output"];
+    let rows = |screen: &mut Screen| names.map(|name| screen.row_of(name));
+    let before = screen.text();
+    let [_, stack, code, output] = rows(&mut screen);
+
+    // It follows the mouse, and the panels that it is not between stay the same
+    screen.pull((10, output), (12, output + 5));
+    assert!(screen.text().contains("Move the line to change the sizes"));
+    assert_eq!(rows(&mut screen), [0, stack, code, output + 5]);
+    screen.mouse(MouseEventKind::Drag(MouseButton::Left), 3, output - 3);
+    assert_eq!(rows(&mut screen), [0, stack, code, output - 3]);
+    screen.drop(3, output - 3);
+    assert_eq!(rows(&mut screen), [0, stack, code, output - 3]);
+
+    // Not so far that a panel has nothing left to show
+    screen.pull((10, code), (10, 0));
+    assert_eq!(rows(&mut screen), [0, stack, stack + 2, output - 3]);
+    screen.mouse(MouseEventKind::Drag(MouseButton::Left), 10, 49);
+    assert_eq!(rows(&mut screen), [0, stack, output - 5, output - 3]);
+
+    // Esc puts it back
+    screen.press(KeyCode::Esc);
+    screen.drop(10, 49);
+    assert_eq!(rows(&mut screen), [0, stack, code, output - 3]);
+
+    // What is chosen stays, whatever the output is
+    screen.enter("help");
+    assert_eq!(rows(&mut screen), [0, stack, code, output - 3]);
+
+    // In a larger terminal, registers keep their rows and the others get more
+    screen.resize(100, 100);
+    let [_, large_stack, large_code, large_output] = rows(&mut screen);
+    assert_eq!(large_stack, stack);
+    assert!(large_code > code && large_output - large_code > output - 3 - code);
+    screen.resize(100, 50);
+    assert_eq!(rows(&mut screen), [0, stack, code, output - 3]);
+
+    // Without being moved it is still a title to click, and F3 makes sizes automatic
+    screen.click(10, code);
+    assert!(screen.selected().starts_with("0x0000000000400000"));
+    screen.tap(KeyCode::Esc, 1);
+    screen.press(KeyCode::F(3));
+    screen.control('c');
+    screen.enter("toggle_display");
+    screen.enter("toggle_display");
+    assert_eq!(
+        rows(&mut screen),
+        [0, stack, code, output],
+        "{before}\n{}",
+        screen.text()
+    );
+
+    // The topmost panel has no line above it, so it is moved
+    screen.pull((10, 0), (50, code + 1));
+    assert!(screen.text().contains("registers goes above code"));
+    screen.press(KeyCode::Esc);
+}
+
+#[test]
+fn lines_between_columns_can_be_dragged() {
+    let mut screen = Screen::new(session("x64"), 140, 50);
+    screen.press(KeyCode::F(3));
+    let before = screen.text();
+    let start = screen.border();
+    for column in [start + 7, start - 4, start + 1] {
+        screen.pull((start, 4), (column, 9));
+        assert_eq!(screen.border(), column);
+        screen.press(KeyCode::Esc);
+        assert_eq!(screen.border(), start);
+    }
+    assert_eq!(screen.text(), before);
+
+    // Values stay whole
+    screen.pull((start, 0), (139, 0));
+    screen.drop(139, 0);
+    assert_eq!(screen.border(), 140 - 1 - 24);
+    assert!(screen.text().contains("│$rax: 0x0000000000000000"));
+    screen.pull((115, 2), (0, 2));
+    screen.drop(0, 2);
+    assert_eq!(screen.border(), 40);
+    assert!(
+        screen
+            .text()
+            .contains(" → 0x0000000000400000  add byte ptr")
+    );
+
+    // They scale with the terminal, and stack if it is too narrow
+    screen.resize(200, 50);
+    assert!((50..70).contains(&screen.border()));
+    screen.resize(60, 50);
+    assert!(screen.titles().iter().all(|names| names.len() == 1));
+    let output = screen.row_of("output");
+    screen.pull((5, output), (5, output - 2));
+    assert!(screen.text().contains("output goes"), "{}", screen.text());
+    screen.press(KeyCode::Esc);
+    screen.resize(140, 50);
+    assert_eq!(screen.border(), 40);
+
+    // A click on it does nothing
+    let text = screen.text();
+    screen.click(40, 3);
+    assert_eq!(screen.text(), text);
+}
+
+#[test]
+fn panels_can_be_resized_with_keys() {
+    let mut screen = Screen::new(session("x64"), 140, 50);
+    screen.press(KeyCode::F(3));
+    screen.tap(KeyCode::Tab, 1); // Code, to the left of the registers
+    let (border, stack) = (screen.border(), screen.row_of("stack"));
+    let output = screen.row_of("output");
+    screen.tap(KeyCode::Char('>'), 3);
+    assert_eq!(screen.border(), border + 6);
+    screen.tap(KeyCode::Char('<'), 4);
+    assert_eq!(screen.border(), border - 2);
+    screen.tap(KeyCode::Char('>'), 1);
+    screen.tap(KeyCode::Char('+'), 2);
+    assert_eq!(screen.row_of("stack"), stack + 2);
+    screen.tap(KeyCode::Char('-'), 3);
+    assert_eq!(screen.row_of("stack"), stack - 1);
+    screen.tap(KeyCode::Char('='), 1); // The same key as +
+    assert_eq!(screen.row_of("stack"), stack);
+    assert_eq!(screen.row_of("output"), output);
+
+    // The registers are the last in their row, and take from the one before
+    screen.tap(KeyCode::Tab, 1);
+    screen.tap(KeyCode::Char('>'), 1);
+    assert_eq!(screen.border(), border - 2);
+
+    // The stack has nothing beside it
+    screen.tap(KeyCode::Tab, 1);
+    let before = screen.text();
+    screen.tap(KeyCode::Char('>'), 2);
+    assert_eq!(screen.text(), before);
+
+    // At the prompt they are only letters, and a zoomed panel has its size
+    screen.tap(KeyCode::F(4), 1);
+    let before = screen.text();
+    screen.tap(KeyCode::Char('-'), 2);
+    assert_eq!(screen.text(), before);
+    screen.tap(KeyCode::F(4), 1);
+    screen.tap(KeyCode::Esc, 1);
+    screen.write("+-<>=");
+    assert!(screen.text().contains("opasm:x64 ➤ +-<>="));
+}
+
+#[test]
+fn panels_without_room_stay_away_until_there_is_some() {
+    let mut screen = Screen::new(session("x64"), 80, 22);
+    let shown = |screen: &mut Screen| screen.titles().concat().join(" ");
+    let before = shown(&mut screen);
+    assert_eq!(before, "registers:x64 code:x64 output");
+    let output = screen.row_of("output");
+    for row in [output - 1, output + 3] {
+        let from = screen.row_of("output");
+        screen.pull((5, from), (5, row));
+        screen.drop(5, row);
+        assert_eq!(screen.row_of("output"), row);
+        assert_eq!(shown(&mut screen), before, "{}", screen.text());
+    }
+
+    // It is there while it is used
+    screen.tap(KeyCode::Tab, 1);
+    screen.tap(KeyCode::Tab, 1);
+    assert!(shown(&mut screen).contains("stack"), "{}", screen.text());
+    screen.tap(KeyCode::Esc, 1);
+    assert_eq!(shown(&mut screen), before);
+
+    // And always in a larger terminal, as is memory that is watched later
+    screen.resize(80, 40);
+    assert!(shown(&mut screen).contains("stack"), "{}", screen.text());
+    screen.enter("watch $rsp 32");
+    assert!(shown(&mut screen).contains("watch"), "{}", screen.text());
+    assert!(screen.text().contains("opasm:x64 ➤"));
+}
+
+#[test]
 fn a_panel_can_be_zoomed() {
     let mut x64 = session("x64");
     common::place(&mut x64, &["nop"; 60]);
@@ -1367,6 +1563,9 @@ fn event() -> impl Strategy<Value = Event> {
         Just(KeyCode::Char('7')),
         Just(KeyCode::Char('f')),
         Just(KeyCode::Char('-')),
+        Just(KeyCode::Char('+')),
+        Just(KeyCode::Char('<')),
+        Just(KeyCode::Char('>')),
     ];
     let control = prop_oneof![Just('g'), Just('u'), Just('c')];
     let mouse = prop_oneof![
