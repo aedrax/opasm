@@ -1472,6 +1472,33 @@ fn a_line_pushes_the_panels_that_have_nothing_left_to_give() {
 }
 
 #[test]
+fn registers_without_enough_rows_do_not_take_those_of_others() {
+    // Room for two columns of registers, until the stack gets wider
+    let mut screen = Screen::new(session("x64"), 120, 28);
+    screen.enter("watch $rsp 64");
+    screen.drag("stack", 0, 10);
+    screen.drop(0, 10);
+    let code = screen.row_of("code:x64");
+    let watch = screen.row_of("watch");
+    screen.pull((80, watch), (80, watch - 1));
+    screen.drop(80, watch - 1);
+    assert_eq!(screen.row_of("code:x64"), code);
+    let border = screen.border();
+    screen.pull((border, 3), (border + 16, 3));
+    screen.drop(border + 16, 3);
+    assert!(screen.text().contains("registers:x64, "));
+
+    let rows =
+        |screen: &mut Screen| ["code:x64", "watch", "output"].map(|name| screen.row_of(name));
+    let [code, watch, output] = rows(&mut screen);
+    screen.pull((80, watch), (80, watch + 1));
+    let text = screen.text();
+    assert_eq!(rows(&mut screen), [code, watch + 1, output], "{text}");
+    screen.drop(80, watch + 1);
+    assert_eq!(rows(&mut screen), [code, watch + 1, output]);
+}
+
+#[test]
 fn registers_and_watched_memory_keep_the_rows_they_need() {
     let check = |screen: &mut Screen| {
         let text = screen.text();

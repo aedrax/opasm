@@ -37,6 +37,15 @@ impl Panel {
         usize::from(self.area.height) - 1
     }
 
+    /// Whether it has all the rows that it would take by itself.
+    pub fn has_enough(&self) -> bool {
+        let most = match self.pane {
+            Pane::Watch => WATCH_ROWS,
+            _ => usize::MAX,
+        };
+        self.rows() >= self.content.len().min(most)
+    }
+
     /// The visible lines.
     pub fn lines(&self) -> &[Line] {
         let rest = &self.content[self.offset..];

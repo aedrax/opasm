@@ -60,7 +60,7 @@ impl App {
         };
         let spare = parts.iter().map(spare).collect();
         // Some panels go on having the size of what they show, if they do so now and are
-        // not next to the line
+        // not next to the line. Those that want more would take it from the others
         let choose = |free: &[Pane]| {
             let mut layout = layout.clone();
             layout.choose_sizes(&divider, |part| {
@@ -76,7 +76,12 @@ impl App {
         let mut free = Vec::new();
         if axis == Axis::Down {
             let areas = self.arrange(&choose(&free)).areas;
-            for pane in [Pane::Registers, Pane::Watch] {
+            let has_enough = |pane: &Pane| {
+                let mut panels = self.panels.iter();
+                panels.any(|panel| panel.pane == *pane && panel.has_enough())
+            };
+            let panes = [Pane::Registers, Pane::Watch].into_iter();
+            for pane in panes.filter(has_enough) {
                 free.push(pane);
                 if self.arrange(&choose(&free)).areas != areas {
                     free.pop();
