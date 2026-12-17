@@ -218,10 +218,11 @@ With the mouse, click left of the address instead.
 
 This needs a terminal with at least 110 columns. In a narrower one, columns that don't fit go below each other.
 
-1. Drag the title of the stack panel to the right end of the register panel. They are now side by side.
+1. Drag the stack panel by the name in its title to the right end of the register panel. They are now side by side.
 2. Press Tab until the code panel is selected, and then F4. It fills the screen, apart from a little output. Press F4 again to go back.
 3. Press Shift+Right. The code panel joins the row above it, as the third column. Once more, and it takes up the whole right side of the screen.
-4. Press F3 to return to the first layout, and again to see the other ready-made ones.
+4. Drag the line between two columns to the left or right, or press < and >.
+5. Press F3 to return to automatic sizes, again for the first layout, and again to see the other ready-made ones.
 
 ## Tips
 

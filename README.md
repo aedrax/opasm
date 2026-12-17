@@ -56,7 +56,7 @@ If it's not a command, it's treated as an instruction.
 - The next instruction shows whether it will branch, and why.
 - `watch` keeps a piece of memory on screen.
 - Registers, flags, memory and breakpoints can be changed right in the panels, with the keyboard or the mouse.
-- The panels can be dragged around, put side by side and zoomed.
+- The panels can be dragged around, put side by side, resized and zoomed.
 - In a short terminal, or when a command prints a lot, the stack goes first, then watched memory, then code.
 
 ## Keys
@@ -65,7 +65,7 @@ If it's not a command, it's treated as an instruction.
 |---|---|
 | F1 | list the commands |
 | F2 | add or remove a breakpoint at the next instruction |
-| F3 | change to the next ready-made layout |
+| F3 | return to automatic sizes, or change to the next ready-made layout |
 | F4 | zoom the current panel, or the output, and back |
 | F7 | step |
 | F9 | run |
@@ -86,7 +86,9 @@ Pasting several lines runs each of them.
 |---|---|---|
 | Tab, Shift+Tab | click a title | go to another panel |
 | F4 | click the title of the current panel | zoom it, and back. Another panel you go to is zoomed instead |
-| Shift+arrows, Alt+arrows | drag a title | move the panel |
+| Shift+arrows, Alt+arrows | drag the name in a title | move the panel |
+| + and - | drag the line above a panel | give it more or fewer rows |
+| > and < | drag the line between columns | give it more or fewer columns |
 | Arrows, PgUp, PgDn | wheel | move, and scroll through memory |
 | Enter, Space | click what is selected | enter a new value for a register, a word on the stack or a watched byte, toggle a flag, or toggle a breakpoint |
 | F2 in the code | click left of an address | toggle a breakpoint |
@@ -98,13 +100,17 @@ A new value can be any expression, such as `$rsp + 0x10`. The code panel also re
 
 ### Arranging the panels
 
-Drag a panel by its title, and the part of the screen where it will go lights up. Near the left or right end of another panel it goes beside that one, otherwise above or below it. At the very edge of the screen it goes beside all the others. Esc cancels.
+Drag a panel by the name in its title, and the part of the screen where it will go lights up. Near the left or right end of another panel it goes beside that one, otherwise above or below it. At the very edge of the screen it goes beside all the others. Esc cancels.
 
 The keys move the current panel one step at a time: past its neighbor, beside it, out of its row or column, and finally to the edge of the screen. At the prompt, they move the output.
 
-F3 goes through three layouts: everything in one column, two columns above the output, and two columns from top to bottom. After you have moved something, it returns to the first one.
+Drag the lines to change the sizes: the one between two columns, or the one to the left of a panel's name for the rows above and below it. The topmost panel has nothing above it, so its line moves the panel instead. Sizes you have chosen stay the same whatever the panels show, and change only with the size of the terminal. Where you have not chosen any, they follow the contents.
 
-Columns are as wide as their contents need. If the terminal is too narrow for that, they go below each other until it is wider. The layout is not remembered after you quit.
+F3 returns to automatic sizes first. Then it goes through three layouts: everything in one column, two columns above the output, and two columns from top to bottom. After you have moved something, it starts with the first one.
+
+Columns are at least as wide as their values need. If the terminal is too narrow for that, they go below each other until it is wider. If it is too short for the rows you have chosen, the rows are automatic until it is taller.
+
+The layout is not remembered after you quit.
 
 ### Copying text
 
@@ -190,7 +196,7 @@ cargo clippy --all-targets
 cargo fmt
 ```
 
-`src/ui` draws the interface and handles keys and the mouse: `layout` (how panels are arranged), `context` (their sizes and contents), `select` (what is selected), `edit`, `prompt` and `mouse`. Everything else is a library that knows nothing about the terminal: `session` (commands), `engine` (execution), `assembler`, `arch` (registers and flags), `calc` (expressions), `state` (saved files), `deref` (pointer chains), `branch` (branch predictions), `view` (formatting).
+`src/ui` draws the interface and handles keys and the mouse: `layout` (how panels are arranged), `context` (their sizes and contents), `select` (what is selected), `edit`, `prompt`, `mouse` and `resize`. Everything else is a library that knows nothing about the terminal: `session` (commands), `engine` (execution), `assembler`, `arch` (registers and flags), `calc` (expressions), `state` (saved files), `deref` (pointer chains), `branch` (branch predictions), `view` (formatting).
 
 `tests/golden` holds results recorded from version 1, which was written in Python.
 
