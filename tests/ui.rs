@@ -1149,6 +1149,112 @@ fn the_layout_survives_everything_else() {
 }
 
 #[test]
+fn the_prompt_works_in_a_column_on_the_right() {
+    let mut screen = Screen::new(session("x64"), 130, 40);
+    screen.drag("output", 129, 20);
+    screen.drop(129, 20);
+    let (left, row) = screen.find("opasm:x64 ➤");
+    assert!(left > 40, "{}", screen.text());
+    let start = left + "opasm:x64 ➤ ".chars().count();
+    let cursor = |screen: &mut Screen| {
+        screen.buffer();
+        let at = screen.terminal.get_cursor_position().unwrap();
+        (usize::from(at.x), usize::from(at.y))
+    };
+    assert_eq!(cursor(&mut screen), (start, row));
+    screen.write("nop");
+    assert_eq!(cursor(&mut screen), (start + 3, row));
+
+    // A long line scrolls within the panel
+    screen.write(&"Z".repeat(200));
+    assert_eq!(cursor(&mut screen), (129, row));
+    let text = screen.rows()[row].clone();
+    assert!(text.chars().take(left).all(|c| c != 'Z'), "{text}");
+    screen.control('c');
+
+    // Values are entered there too, and a panel in the same row can be clicked
+    screen.click_on("$rbx: 0x");
+    screen.click_on("$rbx: 0x");
+    let (x, y) = cursor(&mut screen);
+    assert!(x > left && y >= row, "{x} {y}\n{}", screen.text());
+    screen.enter("0x77");
+    assert_eq!(screen.reg("rbx"), 0x77);
+    let (_, prompt) = screen.find("opasm:x64 ➤");
+    let beside: String = screen.rows()[prompt].chars().take(18).collect();
+    screen.click(0, prompt);
+    assert!(screen.selected().starts_with(&beside), "{beside}");
+}
+
+#[test]
+fn panels_on_the_right_work_with_the_mouse() {
+    for (panel, text) in [
+        ("code:x64", "0x0000000000400002"),
+        ("stack", "0x00007fff00080008"),
+        ("watch", "0x00007fff00080010"),
+    ] {
+        let mut screen = Screen::new(session("x64"), 130, 50);
+        screen.enter("watch $rsp 64");
+        screen.drag(panel, 129, 20);
+        screen.drop(129, 20);
+        let (left, top) = screen.find(&format!(" {panel} ─"));
+        assert!(left > 60 && top == 0, "{panel}\n{}", screen.text());
+        let rows = screen.rows();
+        let start = rows[0].chars().position(|c| c == '│').unwrap() + 1;
+        let found = rows.iter().enumerate().find_map(|(y, row)| {
+            let right: String = row.chars().skip(start).collect();
+            let at = right.find(text)?;
+            Some((start + right[..at].chars().count(), y))
+        });
+        let (x, y) = found.unwrap_or_else(|| panic!("{panel}\n{}", screen.text()));
+        match panel {
+            "code:x64" => {
+                screen.click(x - 2, y); // Left of the address
+                assert_eq!(screen.breakpoints(), [0x400002]);
+                screen.click(x - 2, y);
+                assert!(screen.breakpoints().is_empty());
+            }
+            "stack" => {
+                screen.click(x, y);
+                screen.click(x, y);
+                screen.enter("0x1234");
+                let engine = &screen.app.session.engine;
+                assert_eq!(
+                    engine.read_memory(0x7fff_0008_0008, 2).unwrap(),
+                    [0x34, 0x12]
+                );
+            }
+            _ => {
+                let first = x + text.len() + 2;
+                screen.click(first, y);
+                screen.click(first, y);
+                screen.enter("0xAB");
+                let engine = &screen.app.session.engine;
+                assert_eq!(engine.read_memory(0x7fff_0008_0010, 1).unwrap(), [0xAB]);
+            }
+        }
+        if panel != "watch" {
+            let before = screen.text();
+            screen.mouse(MouseEventKind::ScrollDown, x, y);
+            assert_ne!(screen.text(), before, "{panel}");
+            screen.mouse(MouseEventKind::ScrollUp, x, y);
+        }
+    }
+}
+
+#[test]
+fn a_layout_that_fits_gives_no_warning() {
+    let mut screen = Screen::new(session("x64"), 130, 50);
+    for _ in 0..2 {
+        for _ in 0..3 {
+            screen.tap(KeyCode::F(3), 1);
+            assert!(!screen.text().contains("Too narrow"), "{}", screen.text());
+            assert!(!screen.text().contains("Too narrow"), "{}", screen.text());
+        }
+        screen.enter("watch $rsp 64");
+    }
+}
+
+#[test]
 fn values_are_whole_side_by_side() {
     for arch in ARCHES {
         for width in [80, 100, 130, 200] {
