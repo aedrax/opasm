@@ -1337,6 +1337,24 @@ fn values_are_whole_side_by_side() {
 }
 
 #[test]
+fn the_narrowest_stack_still_shows_whole_values() {
+    for arch in ARCHES {
+        let mut screen = Screen::new(session(arch), 200, 50);
+        screen.drag("stack", 190, 3);
+        screen.drop(190, 3);
+        let border = screen.border();
+        screen.pull((border, 3), (199, 3));
+        screen.drop(199, 3);
+        assert!(screen.border() > border);
+        let digits = screen.app.session.engine.arch().word_size * 2;
+        let sp = screen.app.session.engine.sp();
+        let first = format!("│0x{sp:0digits$x}: 0x{:0digits$x}…", 0);
+        let text = screen.text();
+        assert!(text.contains(&first), "{arch}\n{text}");
+    }
+}
+
+#[test]
 fn lines_below_each_other_can_be_dragged() {
     let mut screen = Screen::new(session("x64"), 100, 50);
     let names = ["registers:x64", "stack", "code:x64", "output"];
@@ -1450,7 +1468,7 @@ fn a_line_pushes_the_panels_that_have_nothing_left_to_give() {
         .split('│')
         .map(|part| part.chars().count())
         .collect();
-    assert_eq!(widths, [24, 38, 200 - 24 - 38 - 2]);
+    assert_eq!(widths, [24, 39, 200 - 24 - 39 - 2]);
 }
 
 #[test]

@@ -415,7 +415,8 @@ pub fn least_width(session: &Session, layout: &Layout, is_open: bool) -> usize {
     match layout {
         Layout::Pane(pane) => match pane {
             Pane::Registers => register_width(session),
-            Pane::Stack => 2 * word + 2,
+            // With a column for the … when there is more after a value
+            Pane::Stack => 2 * word + 3,
             Pane::Code => word + 22,
             Pane::Watch => word + 18,
             Pane::Output => 30,
