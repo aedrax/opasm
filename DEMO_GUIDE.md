@@ -188,6 +188,32 @@ The code panel shows:
 opasm:x64 ➤ set_reg rflags 0x40
 ```
 
+Clicking `ZERO` in the register panel twice switches the flag back off.
+
+## Demo 6: Looking around in the panels
+
+```bash
+opasm:x64 ➤ reset
+opasm:x64 ➤ load_asm demo.asm
+```
+
+### Set a breakpoint and run to it
+1. Press Shift+Tab on the empty line. The current instruction is selected.
+2. Press Down four times and then F2. A red `●` marks `sub rcx, rbx`.
+3. Press F9. The program stops there, and the code panel follows.
+
+With the mouse, click left of the address instead.
+
+### Change a register and look at what it points to
+1. Click `$rdi` and click it again, or press Tab until the registers are selected, move to it and press Enter.
+2. Type `0x10000000` and press Enter. This is the start of the data region.
+3. Press Ctrl+G and Enter. The stack panel now shows the memory at that address, and its title says how to get back.
+
+### Change memory
+1. Press Enter on the selected word, type `0x4847464544434241` and press Enter. It shows up as the text "ABCDEFGH" after the address of the word in `$rdi`, if the terminal has room.
+2. Use the arrow keys or the mouse wheel to see more memory.
+3. Press Home to return to `$rsp`, and Esc or any letter to return to the prompt.
+
 ## Tips
 
 - **Large Terminal**: Registers get fewer columns, which leaves room to show what they point to

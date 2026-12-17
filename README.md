@@ -46,7 +46,7 @@ $rflags: 0x46 [carry PARITY adjust ZERO sign trap interrupt direction overflow]
 ➤ xor rcx, rcx
 Executed: xor rcx, rcx
 opasm:x64 ➤
-F1 help  F2 break  F7 step  F9 run  PgUp/Dn scroll  Ctrl+C stop  Ctrl+D quit
+F1 help  F2 break  F7 step  F9 run  Tab panels  PgUp/Dn scroll  Ctrl+D quit
 ```
 
 If it's not a command, it's treated as an instruction.
@@ -55,6 +55,7 @@ If it's not a command, it's treated as an instruction.
 - Values that are addresses show what they point to, down to the instruction or text at the end. Registers do too if the terminal has room.
 - The next instruction shows whether it will branch, and why.
 - `watch` keeps a piece of memory on screen.
+- Registers, flags, memory and breakpoints can be changed right in the panels, with the keyboard or the mouse.
 - In a short terminal, or when a command prints a lot, the stack goes first, then watched memory, then code.
 
 ## Keys
@@ -67,12 +68,30 @@ If it's not a command, it's treated as an instruction.
 | F9 | run |
 | Enter on an empty line | repeat the last `step` or `run` |
 | Up, Down | earlier lines |
-| Tab | complete a command, `$register`, architecture or file name |
+| Tab | complete a command, `$register`, architecture or file name. On an empty line, go to the panels |
+| Shift+Tab | go to the panels from below |
+| Ctrl+G | show an address in the stack or code panel |
 | PgUp, PgDn | scroll the output |
 | Ctrl+C | stop a long run, or clear the line |
 | Ctrl+D | quit |
 
 Pasting several lines runs each of them.
+
+### In the panels
+
+| Key | Mouse | |
+|---|---|---|
+| Tab, Shift+Tab | click a title | go to another panel |
+| Arrows, PgUp, PgDn | wheel | move, and scroll through memory |
+| Enter, Space | click what is selected | enter a new value for a register, a word on the stack or a watched byte, toggle a flag, or toggle a breakpoint |
+| F2 in the code | click left of an address | toggle a breakpoint |
+| Home, Backspace | click a title | return to the instruction pointer or stack pointer |
+| Ctrl+G | | show another address, by default the one that is selected or that the selection points to |
+| Esc | click the prompt | back to the prompt. Typing anything goes there too |
+
+A new value can be any expression, such as `$rsp + 0x10`. The code panel also returns to the instruction pointer by itself when that moves. The stack panel stays where you put it, so you can watch other memory while stepping.
+
+Because opasm uses the mouse, selecting text to copy it needs an extra key in most terminals: Shift, or Option in iTerm2, or Fn in the macOS Terminal.
 
 ## Commands
 
@@ -154,7 +173,7 @@ cargo clippy --all-targets
 cargo fmt
 ```
 
-`src/ui` draws the interface. Everything else is a library that knows nothing about the terminal: `session` (commands), `engine` (execution), `assembler`, `arch` (registers and flags), `calc` (expressions), `state` (saved files), `deref` (pointer chains), `branch` (branch predictions), `view` (formatting).
+`src/ui` draws the interface and handles keys and clicks. Everything else is a library that knows nothing about the terminal: `session` (commands), `engine` (execution), `assembler`, `arch` (registers and flags), `calc` (expressions), `state` (saved files), `deref` (pointer chains), `branch` (branch predictions), `view` (formatting).
 
 `tests/golden` holds results recorded from version 1, which was written in Python.
 
