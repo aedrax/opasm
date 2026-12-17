@@ -1,5 +1,8 @@
-//! The panels above the output: registers, the stack, code and watched memory.
+//! The panels: how much room each one gets, and what they show.
 
+use ratatui::layout::Rect;
+
+use super::layout::{Axis, Layout};
 use super::select::{Pane, View};
 use crate::branch;
 use crate::session::Session;
@@ -9,147 +12,421 @@ use crate::view;
 const CODE_ROWS: usize = 9;
 const STACK_ROWS: usize = 8;
 const WATCH_ROWS: usize = 12;
+const MIN_OUTPUT_ROWS: usize = 5;
+/// The same while another panel is in use, which then needs the room more.
+const MIN_OUTPUT_ROWS_ASIDE: usize = 3;
 /// A pointer chain shorter than this says nothing.
 const MIN_CHAIN: usize = 8;
 const GAP: usize = 2;
 
 pub struct Panel {
     pub pane: Pane,
+    /// Where it is on the screen. The first row is the title.
+    pub area: Rect,
     pub title: Line,
     /// Everything there is to scroll through. For the stack and code, where that is
     /// all of memory, only what is visible.
     pub content: Vec<Line>,
     /// Which part of the content is visible.
     offset: usize,
-    pub rows: usize,
 }
 
 impl Panel {
-    /// The visible lines: exactly as many as there are rows.
-    pub fn lines(&self) -> Vec<Line> {
-        let rest = self.content.iter().skip(self.offset);
-        let mut lines: Vec<Line> = rest.take(self.rows).cloned().collect();
-        lines.resize(self.rows, Line::default());
-        lines
+    /// Rows below the title.
+    pub fn rows(&self) -> usize {
+        usize::from(self.area.height) - 1
+    }
+
+    /// The visible lines.
+    pub fn lines(&self) -> &[Line] {
+        let rest = &self.content[self.offset..];
+        &rest[..rest.len().min(self.rows())]
     }
 }
 
-/// Draw as many panels as there is room for. With more room than `comfortable`,
-/// registers still get fewer columns, which leaves space for what they point to.
-pub fn panels(
-    session: &Session,
-    view: &mut View,
-    width: usize,
-    room: usize,
-    comfortable: usize,
-) -> Vec<Panel> {
+/// What decides about the sizes of panels.
+pub struct Sizes<'a> {
+    pub session: &'a Session,
+    pub view: &'a View,
+    pub zoomed: Option<Pane>,
+    pub screen: Rect,
+    /// How many rows the output of the last command takes, given the columns.
+    pub printed: &'a dyn Fn(usize) -> usize,
+}
+
+/// How many rows a part of the layout can use, including titles.
+#[derive(Clone, Copy)]
+struct Need {
+    /// The most important part has the lowest one.
+    rank: usize,
+    least: usize,
+    most: usize,
+    /// Everything in it matters, so less important parts should rather go.
+    is_firm: bool,
+    /// Can use any number of rows, if there are some left.
+    grows: bool,
+}
+
+/// The rank of the output, which is always there and gets what is left over.
+const OUTPUT_RANK: usize = 0;
+
+impl Sizes<'_> {
+    /// Divide an area among the panels, and note the lines between columns.
+    /// Panels without enough room are left out, the least important ones first.
+    pub fn arrange(
+        &self,
+        layout: &Layout,
+        area: Rect,
+        found: &mut Vec<(Pane, Rect)>,
+        borders: &mut Vec<Rect>,
+    ) {
+        let (width, height) = (usize::from(area.width), usize::from(area.height));
+        match layout {
+            // A title alone says nothing
+            Layout::Pane(pane) if *pane != Pane::Output && height < 2 => {}
+            Layout::Pane(pane) => found.push((*pane, area)),
+            Layout::Split(Axis::Down, parts) => {
+                let mut y = area.y;
+                for (part, height) in parts.iter().zip(self.heights(parts, width, height)) {
+                    let height = height as u16;
+                    if height > 0 {
+                        self.arrange(part, Rect { y, height, ..area }, found, borders);
+                    }
+                    y += height;
+                }
+            }
+            Layout::Split(Axis::Across, parts) => {
+                let widths = self.widths(parts, width, Some(height));
+                let mut x = area.x;
+                for (i, (part, width)) in parts.iter().zip(widths).enumerate() {
+                    if i > 0 {
+                        let width = 1;
+                        borders.push(Rect { x, width, ..area });
+                        x += 1;
+                    }
+                    let width = width as u16;
+                    self.arrange(part, Rect { x, width, ..area }, found, borders);
+                    x += width;
+                }
+            }
+        }
+    }
+
+    /// The same layout, with parts below each other that are too narrow side by side.
+    pub fn fit(&self, layout: &Layout, width: usize) -> Layout {
+        let Layout::Split(axis, parts) = layout else {
+            return layout.clone();
+        };
+        let least: usize = parts.iter().map(|part| self.least_width(part, true)).sum();
+        let is_row = *axis == Axis::Across && least + parts.len() - 1 <= width;
+        let widths = match is_row {
+            true => self.widths(parts, width, None),
+            false => vec![width; parts.len()],
+        };
+        let parts = parts.iter().zip(widths);
+        let parts = parts.map(|(part, width)| self.fit(part, width));
+        let axis = if is_row { Axis::Across } else { Axis::Down };
+        Layout::split(axis, parts.collect())
+    }
+
+    /// The columns that values need. If it is not settled yet what goes side by side,
+    /// it may as well go below each other.
+    fn least_width(&self, layout: &Layout, is_open: bool) -> usize {
+        let word = view::word(&self.session.engine, 0).len();
+        match layout {
+            Layout::Pane(pane) => match pane {
+                Pane::Registers => register_width(self.session),
+                Pane::Stack => 2 * word + 2,
+                Pane::Code => word + 22,
+                Pane::Watch => word + 18,
+                Pane::Output => 30,
+            },
+            Layout::Split(axis, parts) => {
+                let widths = parts.iter().map(|part| self.least_width(part, is_open));
+                match axis {
+                    Axis::Across if !is_open => widths.sum::<usize>() + parts.len() - 1,
+                    _ => widths.max().unwrap_or(0),
+                }
+            }
+        }
+    }
+
+    /// The columns that show everything there is to show.
+    fn full_width(&self, layout: &Layout) -> usize {
+        let word = view::word(&self.session.engine, 0).len();
+        match layout {
+            Layout::Pane(pane) => match pane {
+                Pane::Registers => register_width(self.session) + word + 5,
+                Pane::Stack => 3 * word + 22,
+                Pane::Code => word + 60,
+                Pane::Watch => view::dump_width(&self.session.engine, 16),
+                Pane::Output => 80,
+            },
+            Layout::Split(axis, parts) => {
+                let widths = parts.iter().map(|part| self.full_width(part));
+                match axis {
+                    Axis::Down => widths.max().unwrap_or(0),
+                    Axis::Across => widths.sum::<usize>() + parts.len() - 1,
+                }
+            }
+        }
+    }
+
+    /// Divide columns among parts with lines between them. There have to be enough
+    /// for the least that each part needs. The height is None until it is settled
+    /// what goes side by side.
+    fn widths(&self, parts: &[Layout], width: usize, height: Option<usize>) -> Vec<usize> {
+        let least = |is_open| -> Vec<usize> {
+            let parts = parts.iter();
+            parts.map(|part| self.least_width(part, is_open)).collect()
+        };
+        // Stacking within a part is only for when there is no other way
+        let mut least = match least(false) {
+            widths if widths.iter().sum::<usize>() + parts.len() - 1 <= width => widths,
+            _ => least(true),
+        };
+        // Rather than being too long, registers take several columns if they can
+        if let Some(height) = height
+            && let Some(i) = parts
+                .iter()
+                .position(|part| *part == Layout::from(Pane::Registers))
+        {
+            let step = least[i] + GAP;
+            let spare = (width + 1).saturating_sub(parts.len() + least.iter().sum::<usize>());
+            let most = 1 + spare / step;
+            let fits = |count: &usize| {
+                let width = count * step - GAP;
+                registers(self.session, self.view.selected, width, 0).len() < height
+            };
+            least[i] = (1..=most).find(fits).unwrap_or(most) * step - GAP;
+        }
+        let wishes = parts.iter().zip(&least);
+        let wishes: Vec<_> = wishes
+            .map(|(part, least)| self.full_width(part).saturating_sub(*least))
+            .collect();
+        let wished: usize = wishes.iter().sum();
+        let left = (width + 1).saturating_sub(parts.len() + least.iter().sum::<usize>());
+        // First what they wish for, then the same for each
+        let (mut granted, mut total) = (left.min(wished), wished);
+        let shares = split_evenly(left - granted, parts.len());
+        let widths = least.into_iter().zip(wishes).zip(shares);
+        let widths = widths.map(|((least, wish), share)| {
+            // Going by what is left spreads out the rounding
+            let more = (granted * wish).checked_div(total).unwrap_or(0);
+            granted -= more;
+            total -= wish;
+            least + more + share
+        });
+        widths.collect()
+    }
+
+    fn need(&self, layout: &Layout, width: usize, height: usize) -> Need {
+        match layout {
+            Layout::Pane(pane) => self.need_of_pane(*pane, width, height),
+            Layout::Split(axis, parts) => {
+                let needs = match axis {
+                    Axis::Down => self.needs(parts, width, height),
+                    Axis::Across => {
+                        let widths = self.widths(parts, width, Some(height));
+                        let parts = parts.iter().zip(widths);
+                        parts.map(|(part, w)| self.need(part, w, height)).collect()
+                    }
+                };
+                let most = needs.iter().map(|need| need.most);
+                let first = needs.iter().min_by_key(|need| need.rank);
+                Need {
+                    rank: first.map_or(0, |need| need.rank),
+                    least: match axis {
+                        Axis::Down => first.map_or(0, |need| need.least),
+                        Axis::Across => needs.iter().map(|need| need.least).max().unwrap_or(0),
+                    },
+                    most: match axis {
+                        Axis::Down => most.sum(),
+                        Axis::Across => most.max().unwrap_or(0),
+                    },
+                    is_firm: false,
+                    grows: needs.iter().any(|need| need.grows),
+                }
+            }
+        }
+    }
+
+    fn need_of_pane(&self, pane: Pane, width: usize, height: usize) -> Need {
+        let is_favored = self.view.favored == Some(pane);
+        let is_zoomed = self.zoomed == Some(pane);
+        let (rank, least, most) = match pane {
+            Pane::Output => {
+                let least = match self.view.favored.or(self.zoomed) {
+                    Some(_) => MIN_OUTPUT_ROWS_ASIDE,
+                    None => MIN_OUTPUT_ROWS,
+                };
+                // With a row for the prompt
+                let rows = (self.printed)(width).max(least) + 1;
+                (OUTPUT_RANK, rows, rows)
+            }
+            Pane::Registers => {
+                let rows = height.saturating_sub(1);
+                let rows = registers(self.session, self.view.selected, width, rows).len();
+                (2, rows.min(4), rows)
+            }
+            Pane::Code => (3, 3, if is_zoomed { height } else { CODE_ROWS }),
+            Pane::Watch => {
+                let rows = watched_rows(self.session, width);
+                let most = if is_zoomed {
+                    rows
+                } else {
+                    rows.min(WATCH_ROWS)
+                };
+                (4, most.min(1), most)
+            }
+            Pane::Stack => (5, 2, if is_zoomed { height } else { STACK_ROWS }),
+        };
+        let most = most.max(least);
+        Need {
+            rank: if is_favored { 1 } else { rank },
+            least: if is_favored { most.min(3) } else { least } + 1,
+            most: most + 1,
+            is_firm: pane == Pane::Registers,
+            grows: matches!(pane, Pane::Output | Pane::Code | Pane::Stack),
+        }
+    }
+
+    /// What each part of a column needs. Registers use more columns if they would
+    /// otherwise leave too little room for the rest.
+    fn needs(&self, parts: &[Layout], width: usize, height: usize) -> Vec<Need> {
+        let needs = parts.iter().map(|part| self.need(part, width, height));
+        let mut needs: Vec<_> = needs.collect();
+        let has_registers = |part: &Layout| part.panes().contains(&Pane::Registers);
+        if let Some(i) = parts.iter().position(has_registers) {
+            let others = needs.iter().enumerate().filter(|(j, _)| *j != i);
+            let others = others.map(|(_, need)| match need.rank {
+                OUTPUT_RANK => need.most.max(usize::from(self.screen.height) / 4 + 2),
+                _ => need.most,
+            });
+            let left = height.saturating_sub(others.sum());
+            needs[i] = self.need(&parts[i], width, left);
+        }
+        needs
+    }
+
+    /// Divide rows among the parts of a column. The least important ones are the
+    /// first to shrink and then to go, which is a height of 0.
+    fn heights(&self, parts: &[Layout], width: usize, height: usize) -> Vec<usize> {
+        let needs = self.needs(parts, width, height);
+        let mut order: Vec<usize> = (0..parts.len()).collect();
+        order.sort_by_key(|i| needs[*i].rank);
+        let mut heights = vec![0; parts.len()];
+        let mut room = height;
+        for (n, &i) in order.iter().enumerate() {
+            let need = needs[i];
+            let later = order[n + 1..].iter().map(|j| needs[*j]);
+            let later = later.map(|n| if n.is_firm { n.most } else { n.least });
+            let reserved = match need.is_firm || need.rank == OUTPUT_RANK {
+                true => 0,
+                false => later.sum(),
+            };
+            let mut rows = room.saturating_sub(reserved).clamp(need.least, need.most);
+            if need.rank == OUTPUT_RANK {
+                rows = rows.min(room);
+            }
+            if rows > room {
+                break; // Nothing for the ones after this one either
+            }
+            heights[i] = rows;
+            room -= rows;
+        }
+
+        let is_shown = |i: &&usize| heights[**i] > 0;
+        let mut growing: Vec<usize> = match order.first() {
+            Some(first) if needs[*first].rank == OUTPUT_RANK => vec![*first],
+            _ => {
+                let shown = order.iter().filter(is_shown);
+                shown.filter(|i| needs[**i].grows).copied().collect()
+            }
+        };
+        if growing.is_empty() {
+            growing.extend(order.iter().rfind(is_shown));
+        }
+        let shares = split_evenly(room, growing.len());
+        for (i, share) in growing.into_iter().zip(shares) {
+            heights[i] += share;
+        }
+        heights
+    }
+}
+
+/// A number in so many parts that add up to it.
+fn split_evenly(total: usize, count: usize) -> impl Iterator<Item = usize> {
+    (0..count).map(move |i| total / count + usize::from(i < total % count))
+}
+
+/// Columns that one register takes up. The flags don't count because they wrap.
+fn register_width(session: &Session) -> usize {
+    let arch = session.engine.arch();
+    let registers = arch.registers.iter();
+    let names = registers
+        .filter(|r| r.in_panel && r.name != arch.flag_register)
+        .map(|r| r.short_name().len());
+    "$: ".len() + names.max().unwrap_or(0) + view::word(&session.engine, 0).len()
+}
+
+fn watched_rows(session: &Session, width: usize) -> usize {
     let per_row = view::bytes_per_row(&session.engine, width);
     let sizes = session.watches.iter().map(|watch| watch.size);
-    let watched: usize = sizes.map(|size| size.div_ceil(per_row)).sum();
-    // Enough to move a page down
-    let enough = watched.min(view.watch + 3 * WATCH_ROWS);
-    let mut watch = watch(session, width, enough);
-    let unread = watched - enough;
-    let watch_rows = watch.len().min(WATCH_ROWS);
-
-    // Every panel also has a title
-    let watch_height = if watch.is_empty() { 0 } else { watch_rows + 1 };
-    let others = CODE_ROWS + 1 + STACK_ROWS + 1 + watch_height;
-    let rows = comfortable.saturating_sub(others + 1);
-    let mut registers = registers(session, view.selected, width, rows);
-
-    let wishes = [
-        (Pane::Registers, registers.len().min(4), registers.len()),
-        (Pane::Code, 3, CODE_ROWS),
-        (Pane::Watch, watch_rows.min(1), watch_rows),
-        (Pane::Stack, 2, STACK_ROWS),
-    ];
-    let mut panels = Vec::new();
-    for (pane, rows) in share(wishes, view.favored, room) {
-        let (content, offset) = match pane {
-            Pane::Stack => (stack(session, view, rows), 0),
-            Pane::Code => (code(session, view, rows), 0),
-            Pane::Registers => {
-                view.registers = view.settle(view.registers, &registers, rows);
-                (std::mem::take(&mut registers), view.registers)
-            }
-            Pane::Watch => {
-                view.watch = view.settle(view.watch, &watch, rows);
-                (std::mem::take(&mut watch), view.watch)
-            }
-        };
-        let mut title = label(session, view, pane);
-        let below = content.len().saturating_sub(offset + rows);
-        if below > 0 {
-            let unread = if pane == Pane::Watch { unread } else { 0 };
-            let note = format!(", {} more below", below + unread);
-            title = title.add(Style::Plain, note);
-        }
-        panels.push(Panel {
-            pane,
-            title,
-            content: content
-                .into_iter()
-                .map(|line| line.truncate(width))
-                .collect(),
-            offset,
-            rows,
-        });
-    }
-    view.reveal = false;
-    panels
+    sizes.map(|size| size.div_ceil(per_row)).sum()
 }
 
-/// Divide the room among panels, given the least and most rows that each can use,
-/// the most important one first. The least important ones are the first to shrink
-/// and then to go. Returns them from top to bottom.
-fn share(
-    mut wishes: [(Pane, usize, usize); 4],
-    favored: Option<Pane>,
-    mut room: usize,
-) -> Vec<(Pane, usize)> {
-    if let Some(i) = wishes.iter().position(|(pane, ..)| Some(*pane) == favored) {
-        wishes[i].1 = wishes[i].2.min(3);
-        wishes[..=i].rotate_right(1);
-    }
-    let mut result = Vec::new();
-    for (i, &(pane, least, most)) in wishes.iter().enumerate() {
-        let later = wishes[i + 1..].iter().filter(|(.., most)| *most > 0);
-        let reserved = match pane {
-            Pane::Registers => 0,
-            _ => later
-                .map(|(pane, least, most)| match pane {
-                    Pane::Registers => most + 1,
-                    _ => least + 1,
-                })
-                .sum(),
-        };
-        let rows = room.saturating_sub(reserved + 1).clamp(least, most);
-        if rows == 0 {
-            continue;
+/// Draw what a panel shows into its area, including the title.
+pub fn panel(session: &Session, view: &mut View, pane: Pane, area: Rect, is_zoomed: bool) -> Panel {
+    let (width, rows) = (usize::from(area.width), usize::from(area.height) - 1);
+    let mut unread = 0;
+    let (content, offset) = match pane {
+        Pane::Stack => (stack(session, view, width, rows), 0),
+        Pane::Code => (code(session, view, width, rows), 0),
+        Pane::Registers => {
+            let content = registers(session, view.selected, width, rows);
+            view.registers = view.settle(view.registers, &content, rows);
+            (content, view.registers)
         }
-        if rows >= room {
-            break; // Nothing for the panels after this one either
+        Pane::Watch => {
+            // Enough to move a page down
+            let watched = watched_rows(session, width);
+            let enough = watched.min(view.watch + 3 * rows);
+            unread = watched - enough;
+            let content = watch(session, width, enough);
+            view.watch = view.settle(view.watch, &content, rows);
+            (content, view.watch)
         }
-        room -= rows + 1;
-        result.push((pane, rows));
+        Pane::Output => (Vec::new(), 0),
+    };
+    let mut title = label(session, view, pane);
+    let below = content.len().saturating_sub(offset + rows);
+    if below > 0 {
+        title = title.add(Style::Plain, format!(", {} more below", below + unread));
     }
-    result.sort_by_key(|(pane, _)| Pane::ALL.iter().position(|other| other == pane));
-    result
+    if is_zoomed {
+        title = title.add(Style::Plain, ", zoomed");
+    }
+    let content = content.into_iter().map(|line| line.truncate(width));
+    Panel {
+        pane,
+        area,
+        title: self::title(title, width),
+        content: content.collect(),
+        offset,
+    }
 }
 
 /// The name of a panel, and how to undo that it was moved.
 fn label(session: &Session, view: &View, pane: Pane) -> Line {
     let engine = &session.engine;
     let region = |address| engine.region_of(address).map_or("memory", |r| r.name);
-    let (name, is_moved) = match pane {
-        Pane::Registers => (format!("registers:{}", engine.arch().name), false),
-        Pane::Stack => (
-            view.stack.map_or("stack", region).to_owned(),
-            view.stack.is_some(),
-        ),
-        Pane::Code => (format!("code:{}", engine.arch().name), view.code.is_some()),
-        Pane::Watch => ("watch".to_owned(), false),
+    let name = match pane {
+        Pane::Registers => format!("registers:{}", engine.arch().name),
+        Pane::Stack => view.stack.map_or("stack", region).to_owned(),
+        Pane::Code => format!("code:{}", engine.arch().name),
+        Pane::Watch => "watch".to_owned(),
+        Pane::Output => "output".to_owned(),
     };
     let style = match view.pane() == Some(pane) {
         true => Style::Current,
@@ -157,17 +434,20 @@ fn label(session: &Session, view: &View, pane: Pane) -> Line {
     };
     let name = Line::new(style, name);
     match pane.pointer(engine.arch()) {
-        Some(pointer) if is_moved => name.add(Style::Plain, format!(" [back to ${pointer}]")),
+        Some(pointer) if view.is_moved(pane) => {
+            name.add(Style::Plain, format!(" [back to ${pointer}]"))
+        }
         _ => name,
     }
 }
 
 /// A rule with a name near its end.
 pub fn title(name: Line, width: usize) -> Line {
-    let rest = width.saturating_sub(name.width() + 6);
-    Line::new(Style::Dim, "─".repeat(rest) + " ")
+    let rest = width.saturating_sub(name.width() + 2);
+    let end = rest.min(4);
+    Line::new(Style::Dim, "─".repeat(rest - end) + " ")
         .append(name)
-        .add(Style::Dim, " ────")
+        .add(Style::Dim, format!(" {}", "─".repeat(end)))
         .truncate(width)
 }
 
@@ -267,7 +547,7 @@ fn flags(session: &Session, selected: Option<Target>) -> Line {
 }
 
 /// Words from the stack pointer on, or from where the panel was moved to.
-fn stack(session: &Session, view: &mut View, rows: usize) -> Vec<Line> {
+fn stack(session: &Session, view: &mut View, width: usize, rows: usize) -> Vec<Line> {
     let engine = &session.engine;
     let size = engine.arch().word_size as u64;
     let sp = engine.sp();
@@ -285,7 +565,7 @@ fn stack(session: &Session, view: &mut View, rows: usize) -> Vec<Line> {
             view.stack = Some(top);
         }
     }
-    let lines = view::telescope(session, top, rows, view.origin.unwrap_or(sp));
+    let lines = view::telescope(session, top, rows, view.origin.unwrap_or(sp), width);
     if let Some(Target::Word(address)) = &mut view.selected {
         let last = lines.len().saturating_sub(1) as u64;
         *address = top.saturating_add((address.saturating_sub(top) / size).min(last) * size);
@@ -295,7 +575,7 @@ fn stack(session: &Session, view: &mut View, rows: usize) -> Vec<Line> {
 
 /// The instructions around the current one, or from where the panel was moved to.
 /// The current one says whether it will branch.
-fn code(session: &Session, view: &mut View, rows: usize) -> Vec<Line> {
+fn code(session: &Session, view: &mut View, width: usize, rows: usize) -> Vec<Line> {
     let engine = &session.engine;
     let ip = engine.ip();
     let visible = |first: Option<u64>| {
@@ -323,7 +603,7 @@ fn code(session: &Session, view: &mut View, rows: usize) -> Vec<Line> {
         }
     }
 
-    let mut lines = view::code(session, &instructions);
+    let mut lines = view::code(session, &instructions, width);
     if instructions.is_empty() {
         let text = format!("   {}  no instruction here", view::word(engine, ip));
         return vec![Line::new(Style::Dim, text)];
@@ -353,4 +633,77 @@ fn watch(session: &Session, width: usize, rows: usize) -> Vec<Line> {
         lines.extend(view::memory(session, watch.address, &data, width, Some(i)));
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::layout::Side;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(400))]
+
+        /// Whatever the layout and the size, panels stay on the screen and apart.
+        #[test]
+        fn panels_never_overlap(
+            arch in prop::sample::select(vec!["x64", "arm", "ppc64", "mips32"]),
+            moves in prop::collection::vec((0..5usize, 0..4usize), 0..12),
+            (width, height) in (0..220u16, 0..90u16),
+            (favored, zoomed) in (0..5usize, 0..5usize),
+            (has_watch, printed) in (any::<bool>(), 0..60usize),
+        ) {
+            let mut session = Session::new().unwrap();
+            session.exec(&format!("arch {arch}"));
+            if has_watch {
+                let sp = session.engine.sp();
+                session.exec(&format!("watch {sp} 100"));
+            }
+            let mut layout = Layout::default();
+            for (pane, side) in moves {
+                let side = [Side::Left, Side::Right, Side::Above, Side::Below][side];
+                layout.shift(Pane::ALL[pane], side, None);
+            }
+            if !has_watch {
+                layout = layout.without(Pane::Watch);
+            }
+            let selectable = &Pane::ALL[..4];
+            let view = View {
+                favored: selectable.get(favored).copied(),
+                ..View::default()
+            };
+            let screen = Rect::new(0, 0, width, height);
+            let sizes = Sizes {
+                session: &session,
+                view: &view,
+                zoomed: selectable.get(zoomed).copied(),
+                screen,
+                printed: &|_| printed,
+            };
+            let layout = sizes.fit(&layout, usize::from(width));
+            let (mut areas, mut borders) = (Vec::new(), Vec::new());
+            sizes.arrange(&layout, screen, &mut areas, &mut borders);
+
+            let output = areas.iter().find(|(pane, _)| *pane == Pane::Output);
+            prop_assert!(output.is_some() || height == 0, "{layout:?}");
+            let panels = areas.iter().filter(|(pane, _)| *pane != Pane::Output);
+            for (pane, area) in panels {
+                prop_assert!(area.height >= 2, "{pane:?} {area:?}");
+            }
+            let all: Vec<Rect> = areas.iter().map(|(_, area)| *area).chain(borders).collect();
+            let mut cells = 0;
+            for (i, area) in all.iter().enumerate() {
+                prop_assert_eq!(area.intersection(screen), *area);
+                for other in &all[i + 1..] {
+                    prop_assert!(!area.intersects(*other), "{area:?} {other:?} {layout:?}");
+                }
+                cells += area.area();
+            }
+            // Nothing is left empty either, unless a column has no panel that fits
+            let is_stacked = matches!(layout, Layout::Split(Axis::Down, _));
+            if is_stacked && all.len() == areas.len() {
+                prop_assert_eq!(cells, screen.area());
+            }
+        }
+    }
 }

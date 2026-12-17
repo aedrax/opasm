@@ -437,7 +437,7 @@ impl Session {
         let count = self.count(arguments.get(1), 10)?;
         self.engine
             .read_memory(address, self.engine.arch().word_size)?;
-        let lines = view::telescope(self, address, count, address);
+        let lines = view::telescope(self, address, count, address, self.width);
         self.output.extend(lines);
         Ok(())
     }
@@ -458,7 +458,7 @@ impl Session {
         if instructions.is_empty() {
             self.warn(format!("No valid instruction found at 0x{address:x}"));
         }
-        let lines = view::code(self, &instructions);
+        let lines = view::code(self, &instructions, self.width);
         self.output.extend(lines);
         Ok(())
     }

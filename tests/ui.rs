@@ -88,8 +88,37 @@ impl Screen {
         }));
     }
 
+    /// Hold the title of a panel and move it, without letting go yet.
+    fn drag(&mut self, panel: &str, column: usize, row: usize) {
+        let (x, y) = self.find(&format!(" {panel} ─"));
+        self.mouse(MouseEventKind::Down(MouseButton::Left), x, y);
+        self.mouse(MouseEventKind::Drag(MouseButton::Left), x - 1, y);
+        self.mouse(MouseEventKind::Drag(MouseButton::Left), column, row);
+    }
+
+    fn drop(&mut self, column: usize, row: usize) {
+        self.mouse(MouseEventKind::Up(MouseButton::Left), column, row);
+    }
+
+    fn shift(&mut self, code: KeyCode) {
+        self.buffer();
+        let key = KeyEvent::new(code, KeyModifiers::SHIFT);
+        self.app.handle(Event::Key(key));
+    }
+
+    /// The titles on each row that has any.
+    fn titles(&mut self) -> Vec<Vec<String>> {
+        let rows = self.rows().into_iter().map(|row| {
+            let parts = row.split('│').filter(|part| part.ends_with(" ────"));
+            let names = parts.map(|part| part.trim_matches(['─', ' ']).to_owned());
+            names.collect::<Vec<_>>()
+        });
+        rows.filter(|names| !names.is_empty()).collect()
+    }
+
     fn click(&mut self, column: usize, row: usize) {
         self.mouse(MouseEventKind::Down(MouseButton::Left), column, row);
+        self.mouse(MouseEventKind::Up(MouseButton::Left), column, row);
     }
 
     /// The column and row where some text starts.
@@ -209,6 +238,7 @@ fn any_size_can_be_drawn() {
         for command in ["help", "registers", "nope", "é漢字"] {
             screen.enter(command);
             screen.write("mov 漢字");
+            screen.press(KeyCode::F(3)); // To another layout
             for height in 0..50 {
                 for width in [0, 1, 2, 3, 5, 10, 17, 30, 47, 80, 133] {
                     screen.resize(width, height);
@@ -458,85 +488,83 @@ fn control_d_quits_and_control_c_clears() {
 
 // ----- Selecting and changing things -----------------------------------------
 
+/// Where a flag is in the register panel, which may have others beside it.
+fn find_flag(screen: &mut Screen, label: &str) -> (usize, usize) {
+    let register = screen.app.session.engine.arch().flag_register;
+    let (left, top) = screen.find(&format!("${}: 0x", register.to_lowercase()));
+    let rows = screen.rows();
+    let found = rows.iter().enumerate().skip(top).find_map(|(y, row)| {
+        let panel = row.chars().skip(left).take_while(|c| *c != '│');
+        let text: String = panel.collect();
+        let start = if y == top { text.find('[')? } else { 0 };
+        let words = format!(" {} ", text[start..].replace(['[', ']'], " "));
+        Some((left + start + words.find(&format!(" {label} "))?, y))
+    });
+    found.unwrap_or_else(|| panic!("no {label} in\n{}", rows.join("\n")))
+}
+
 #[test]
 fn every_register_and_flag_can_be_changed_with_the_mouse() {
     for arch in ARCHES {
         let mut screen = Screen::new(session(arch), 80, 60);
-        let machine = screen.app.session.engine.arch();
-        let flag_register = machine.flag_register;
         for width in [60, 80, 100, 200] {
             screen.resize(width, 60);
-            for register in machine.registers.iter().filter(|r| r.in_panel) {
-                let name = register.short_name();
-                if name == flag_register || ["pc", "rip", "eip", "zero"].contains(&name) {
-                    continue;
-                }
-                let longest = if machine.name.starts_with("ppc") {
-                    3
-                } else {
-                    1
-                };
-                let label = (longest..=4)
-                    .map(|n| format!("${name:<n$}: 0x"))
-                    .find(|label| screen.text().contains(label.as_str()));
-                let label = label.unwrap_or_else(|| panic!("{arch}: {name}"));
-                let before = screen.app.session.engine.registers();
-                screen.click_on(&label);
-                assert!(screen.selected().starts_with(&label), "{arch} {name}");
-                screen.click_on(&label);
-                let value = 0x1230 + u64::from(width);
-                screen.enter(&format!("{value:#x} + 1"));
-                assert_eq!(
-                    screen.reg(name),
-                    value + 1,
-                    "{arch} {name}\n{}",
-                    screen.text()
-                );
-
-                // Nothing else changed, apart from other names for the same register
-                let after = screen.app.session.engine.registers();
-                let changes = machine.registers.iter().zip(before.iter().zip(&after));
-                for (other, _) in changes.filter(|(_, (a, b))| a != b) {
-                    assert!(
-                        other.name == register.name || !other.in_panel,
-                        "{arch}: {name} changed {}",
-                        other.name
-                    );
-                }
-                let digits = machine.word_size * 2;
-                let restored = format!("set_reg {name} {:#0digits$x}", 0);
-                ok(&mut screen.app.session, &restored);
-            }
-            for flag in machine.flags.iter().filter(|flag| !flag.rare) {
-                let find = |screen: &mut Screen| {
-                    let set = screen.app.session.engine.flags() >> flag.bit & 1 == 1;
-                    let label = if set {
-                        flag.label.to_uppercase()
-                    } else {
-                        flag.label.to_owned()
-                    };
-                    (set, label)
-                };
-                let (before, label) = find(&mut screen);
-                let (_, row) = screen.find(&format!("${}", flag_register.to_lowercase()));
-                let words = screen.rows()[row..].to_vec();
-                let (row, column) = words
-                    .iter()
-                    .enumerate()
-                    .find_map(|(i, words)| {
-                        let start = if i == 0 { words.find('[')? } else { 0 };
-                        let text = words[start..].replace(['[', ']'], " ") + " ";
-                        let found = text.find(&format!(" {label} ")).map(|at| at + 1);
-                        let found = found.or(text.starts_with(&format!("{label} ")).then_some(0));
-                        Some((row + i, start + found?))
-                    })
-                    .unwrap_or_else(|| panic!("{arch} {label}: {words:?}"));
-                screen.click(column, row);
-                assert_eq!(screen.selected(), label, "{arch}");
-                screen.click(column, row);
-                assert_ne!(find(&mut screen).0, before, "{arch} {label}");
-            }
+            change_everything(&mut screen, arch);
         }
+        // With other panels to the left
+        screen.resize(130, 60);
+        for _ in 0..2 {
+            screen.tap(KeyCode::F(3), 1);
+            let (column, row) = screen.find(" registers:");
+            assert!(column > 50 && row == 0, "{}", screen.text());
+            change_everything(&mut screen, arch);
+        }
+    }
+}
+
+fn change_everything(screen: &mut Screen, arch: &str) {
+    let machine = screen.app.session.engine.arch();
+    let flag_register = machine.flag_register;
+    for register in machine.registers.iter().filter(|r| r.in_panel) {
+        let name = register.short_name();
+        if name == flag_register || ["pc", "rip", "eip", "zero"].contains(&name) {
+            continue;
+        }
+        let text = screen.text();
+        let mut labels = (1..=4).map(|n| format!("${name:<n$}: 0x"));
+        let label = labels.find(|label| text.contains(label.as_str()));
+        let label = label.unwrap_or_else(|| panic!("{arch}: {name}\n{text}"));
+        let before = screen.app.session.engine.registers();
+        screen.click_on(&label);
+        assert!(screen.selected().starts_with(&label), "{arch} {name}");
+        screen.click_on(&label);
+        screen.enter("0x1234 + 1");
+        assert_eq!(screen.reg(name), 0x1235, "{arch} {name}\n{}", screen.text());
+
+        // Nothing else changed, apart from other names for the same register
+        let after = screen.app.session.engine.registers();
+        let changes = machine.registers.iter().zip(before.iter().zip(&after));
+        for (other, _) in changes.filter(|(_, (a, b))| a != b) {
+            assert!(
+                other.name == register.name || !other.in_panel,
+                "{arch}: {name} changed {}",
+                other.name
+            );
+        }
+        ok(&mut screen.app.session, &format!("set_reg {name} 0"));
+    }
+    for flag in machine.flags.iter().filter(|flag| !flag.rare) {
+        let is_set = |screen: &Screen| screen.app.session.engine.flags() >> flag.bit & 1 == 1;
+        let before = is_set(screen);
+        let label = match before {
+            true => flag.label.to_uppercase(),
+            false => flag.label.to_owned(),
+        };
+        let (column, row) = find_flag(screen, &label);
+        screen.click(column, row);
+        assert_eq!(screen.selected(), label, "{arch}");
+        screen.click(column, row);
+        assert_ne!(is_set(screen), before, "{arch} {label}");
     }
 }
 
@@ -953,6 +981,263 @@ fn clicks_are_ignored_while_running() {
     assert_eq!(screen.selected(), "");
 }
 
+// ----- Arranging panels ------------------------------------------------------
+
+#[test]
+fn panels_can_be_dragged() {
+    let mut screen = Screen::new(session("x64"), 120, 50);
+    let start = [["registers:x64"], ["stack"], ["code:x64"], ["output"]];
+    assert_eq!(screen.titles(), start);
+    let before = screen.text();
+
+    // Next to another one
+    screen.drag("stack", 110, 5);
+    assert!(
+        screen
+            .text()
+            .contains("stack goes to the right of registers")
+    );
+    screen.drop(110, 5);
+    let beside: [&[&str]; 3] = [&["registers:x64", "stack"], &["code:x64"], &["output"]];
+    assert_eq!(screen.titles(), beside, "{}", screen.text());
+
+    // Back below it
+    let (_, code) = screen.find(" code:x64 ─");
+    screen.drag("stack", 60, code + 1);
+    assert!(screen.text().contains("stack goes above code"));
+    screen.drop(60, code + 1);
+    assert_eq!(screen.titles(), start);
+    screen.tap(KeyCode::Esc, 1);
+    assert_eq!(screen.text(), before);
+
+    // The output too, beside everything
+    screen.drag("output", 0, 20);
+    assert!(
+        screen
+            .text()
+            .contains("output goes to the left of everything")
+    );
+    screen.drop(0, 20);
+    assert_eq!(screen.titles()[0], ["output", "registers:x64"]);
+    screen.enter("mov rax, 5");
+    assert!(screen.text().contains("Executed: mov rax, 5"));
+    assert!(screen.find("Executed: mov").0 == 0);
+
+    // Not onto itself, not after Esc, and not without moving
+    let titles = screen.titles();
+    let (column, row) = screen.find(" code:x64 ─");
+    screen.drag("code:x64", column, row + 1);
+    screen.drop(column, row + 1);
+    screen.drag("code:x64", 0, 10);
+    screen.press(KeyCode::Esc);
+    screen.drop(0, 10);
+    assert_eq!(screen.titles(), titles);
+    screen.click_on(" code:x64 ─");
+    assert_eq!(screen.titles(), titles);
+    assert!(screen.selected().starts_with("0x0000000000400007"));
+}
+
+#[test]
+fn a_drop_is_shown_before_it_happens() {
+    let mut screen = Screen::new(session("x64"), 120, 50);
+    let lit = |screen: &mut Screen| {
+        let buffer = screen.buffer();
+        let cells = buffer.content.iter().enumerate();
+        let lit = cells.filter(|(_, cell)| cell.bg == Color::Blue);
+        let places: Vec<_> = lit.map(|(i, _)| (i % 120, i / 120)).collect();
+        (places.first().copied(), places.last().copied())
+    };
+    assert_eq!(lit(&mut screen), (None, None));
+    let (_, output) = screen.find(" output ─");
+    let (_, code) = screen.find(" code:x64 ─");
+    screen.drag("stack", 5, code + 2);
+    assert_eq!(lit(&mut screen), (Some((0, code)), Some((59, output - 1))));
+    screen.drag("stack", 119, 3);
+    assert_eq!(lit(&mut screen), (Some((60, 0)), Some((119, 48))));
+    screen.drop(119, 3);
+    assert_eq!(lit(&mut screen), (None, None));
+}
+
+#[test]
+fn panels_can_be_moved_with_keys() {
+    let mut screen = Screen::new(session("x64"), 120, 50);
+    let before = screen.text();
+    screen.tap(KeyCode::Tab, 3);
+    screen.shift(KeyCode::Up);
+    assert_eq!(
+        screen.titles()[..3],
+        [["registers:x64"], ["code:x64"], ["stack"]]
+    );
+    screen.shift(KeyCode::Right);
+    assert_eq!(screen.titles()[0], ["registers:x64", "code:x64"]);
+    assert!(screen.selected().starts_with("0x0000000000400000"));
+
+    // Tab follows the new order
+    screen.tap(KeyCode::Tab, 1);
+    assert!(screen.selected().starts_with("0x00007fff00080000"));
+
+    // The output, from the prompt. What was typed stays
+    screen.tap(KeyCode::Esc, 1);
+    screen.write("mov");
+    screen.shift(KeyCode::Up);
+    assert_eq!(screen.titles()[1..], [["output"], ["stack"]]);
+    assert!(screen.text().contains("opasm:x64 ➤ mov"));
+
+    // Back to the start, which is the next one after any own layout
+    screen.control('c');
+    screen.press(KeyCode::F(3));
+    assert_eq!(screen.text(), before);
+    screen.tap(KeyCode::F(3), 3);
+    assert_eq!(screen.text(), before);
+}
+
+#[test]
+fn the_layout_survives_everything_else() {
+    let mut screen = Screen::new(session("x64"), 130, 50);
+    screen.press(KeyCode::F(3));
+    assert_eq!(screen.titles()[1], ["stack"]);
+    screen.enter("watch $rsp 64");
+    assert_eq!(screen.titles()[1], ["stack", "watch"]);
+    // Output is made to fit
+    assert_eq!(screen.app.session.width, 130);
+    screen.press(KeyCode::F(3));
+    screen.buffer();
+    assert!((40..90).contains(&screen.app.session.width));
+    screen.enter("help");
+    assert_eq!(
+        screen.titles()[0],
+        ["code:x64", "registers:x64"],
+        "{}",
+        screen.text()
+    );
+    screen.enter("arch arm64");
+    assert_eq!(screen.titles()[0], ["code:arm64", "registers:arm64"]);
+    screen.enter("toggle_display");
+    assert_eq!(screen.titles(), [["output"]]);
+    screen.tap(KeyCode::F(3), 1);
+    screen.tap(KeyCode::F(4), 1);
+    screen.enter("toggle_display");
+    assert_eq!(screen.titles()[0], ["code:arm64", "registers:arm64"]);
+
+    // Panels only make way for each other when they have to
+    screen.resize(106, 50);
+    screen.tap(KeyCode::F(3), 1);
+    screen.enter("arch x64");
+    screen.drag("stack", 103, 3);
+    screen.drop(103, 3);
+    screen.drag("code:x64", 105, 3);
+    screen.drop(105, 3);
+    assert_eq!(screen.titles()[0], ["registers:x64", "stack", "code:x64"]);
+    screen.tap(KeyCode::F(3), 3);
+    screen.enter("arch arm64");
+
+    // Without room side by side, they go below each other. That is only worth a
+    // warning right after changing the layout
+    screen.buffer();
+    screen.resize(50, 60);
+    assert!(screen.titles().iter().all(|names| names.len() == 1));
+    assert!(!screen.text().contains("warning"), "{}", screen.text());
+    screen.tap(KeyCode::F(3), 2);
+    assert!(
+        screen.text().contains("warning: Too narrow"),
+        "{}",
+        screen.text()
+    );
+    screen.tap(KeyCode::F(3), 1);
+    screen.resize(130, 50);
+    assert_eq!(screen.titles()[0], ["code:arm64", "registers:arm64"]);
+}
+
+#[test]
+fn values_are_whole_side_by_side() {
+    for arch in ARCHES {
+        for width in [80, 100, 130, 200] {
+            let mut screen = Screen::new(session(arch), width, 60);
+            let digits = screen.app.session.engine.arch().word_size * 2;
+            let sp = screen.app.session.engine.sp();
+            let engine = &mut screen.app.session.engine;
+            let value = 0xFEDC_BA98_7654_3210u64 & (u64::MAX >> (64 - digits * 4));
+            let (low, high) = (value.to_le_bytes(), value.to_be_bytes());
+            let size = digits / 2;
+            let bytes = if engine.arch().little_endian {
+                &low[..size]
+            } else {
+                &high[8 - size..]
+            };
+            engine.write_memory(sp, bytes).unwrap();
+            for _ in 0..2 {
+                screen.tap(KeyCode::F(3), 1);
+                let text = screen.text();
+                assert!(
+                    text.contains(&format!(": 0x{value:0digits$x}")),
+                    "{arch} {width}\n{text}"
+                );
+                let ip = format!("→ 0x{:0digits$x}  ", screen.app.session.engine.ip());
+                assert!(text.contains(&ip), "{arch} {width}\n{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_panel_can_be_zoomed() {
+    let mut x64 = session("x64");
+    common::place(&mut x64, &["nop"; 60]);
+    let mut screen = Screen::new(x64, 80, 50);
+    let before = screen.text();
+    let nops = |screen: &mut Screen| screen.text().matches(" 90  nop").count();
+    assert_eq!(nops(&mut screen), 9);
+
+    // With the key, and with a second click on the title
+    screen.tap(KeyCode::Tab, 3);
+    screen.press(KeyCode::F(4));
+    assert_eq!(screen.titles(), [["code:x64, zoomed"], ["output"]]);
+    assert!(nops(&mut screen) > 35, "{}", screen.text());
+    screen.press(KeyCode::F(4));
+    screen.press(KeyCode::Esc);
+    assert_eq!(screen.text(), before);
+    screen.click_on(" code:x64 ─");
+    assert_eq!(screen.titles().len(), 4);
+    screen.click_on(" code:x64 ─");
+    assert_eq!(screen.titles(), [["code:x64, zoomed"], ["output"]]);
+
+    // Everything works as usual, and commands can be seen
+    screen.tap(KeyCode::PageDown, 1);
+    assert!(
+        screen.selected().starts_with("0x000000000040002a"),
+        "{}",
+        screen.selected()
+    );
+    screen.enter("mov rax, 5");
+    assert_eq!(screen.titles(), [["code:x64, zoomed"], ["output"]]);
+    assert!(screen.text().contains("Executed: mov rax, 5"));
+
+    // The zoom goes along to other panels
+    screen.tap(KeyCode::Tab, 1);
+    assert_eq!(screen.titles()[0], ["registers:x64, zoomed"]);
+    screen.control('g');
+    screen.enter("$rsp");
+    assert_eq!(screen.titles()[0], ["stack [back to $rsp], zoomed"]);
+    screen.click_on(" stack [back");
+    screen.click_on(" stack, zoomed");
+    assert_eq!(screen.titles().len(), 4);
+
+    // The output can have everything
+    screen.tap(KeyCode::Esc, 1);
+    screen.press(KeyCode::F(4));
+    assert_eq!(screen.titles(), [["output, zoomed"]]);
+    screen.click_on(" output, zoomed");
+    assert_eq!(screen.titles().len(), 4);
+
+    // All of watched memory fits
+    screen.enter("watch $rip 280");
+    let rows = |screen: &mut Screen| screen.text().matches("  |").count();
+    assert_eq!(rows(&mut screen), 12);
+    screen.tap(KeyCode::BackTab, 1);
+    screen.press(KeyCode::F(4));
+    assert_eq!(rows(&mut screen), 35);
+}
+
 fn event() -> impl Strategy<Value = Event> {
     let key = prop_oneof![
         Just(KeyCode::Up),
@@ -969,6 +1254,8 @@ fn event() -> impl Strategy<Value = Event> {
         Just(KeyCode::Esc),
         Just(KeyCode::Backspace),
         Just(KeyCode::F(2)),
+        Just(KeyCode::F(3)),
+        Just(KeyCode::F(4)),
         Just(KeyCode::F(7)),
         Just(KeyCode::Char(' ')),
         Just(KeyCode::Char('7')),
@@ -978,14 +1265,23 @@ fn event() -> impl Strategy<Value = Event> {
     let control = prop_oneof![Just('g'), Just('u'), Just('c')];
     let mouse = prop_oneof![
         4 => Just(MouseEventKind::Down(MouseButton::Left)),
+        3 => Just(MouseEventKind::Drag(MouseButton::Left)),
+        3 => Just(MouseEventKind::Up(MouseButton::Left)),
         1 => Just(MouseEventKind::ScrollUp),
         1 => Just(MouseEventKind::ScrollDown),
+    ];
+    let arrow = prop_oneof![
+        Just(KeyCode::Up),
+        Just(KeyCode::Down),
+        Just(KeyCode::Left),
+        Just(KeyCode::Right),
     ];
     let press = |code, modifiers| Event::Key(KeyEvent::new(code, modifiers));
     prop_oneof![
         6 => key.prop_map(move |code| press(code, KeyModifiers::NONE)),
+        2 => arrow.prop_map(move |code| press(code, KeyModifiers::SHIFT)),
         1 => control.prop_map(move |c| press(KeyCode::Char(c), KeyModifiers::CONTROL)),
-        3 => (mouse, 0..90u16, 0..45u16).prop_map(|(kind, column, row)| {
+        5 => (mouse, 0..140u16, 0..45u16).prop_map(|(kind, column, row)| {
             Event::Mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE })
         }),
     ]
@@ -998,7 +1294,7 @@ proptest! {
     #[test]
     fn odd_events_never_panic(
         arch in 0..ARCHES.len(),
-        sizes in prop::collection::vec((0..90u16, 0..45u16), 1..4),
+        sizes in prop::collection::vec((0..140u16, 0..45u16), 1..4),
         events in prop::collection::vec(event(), 0..80),
     ) {
         let mut machine = session(ARCHES[arch]);

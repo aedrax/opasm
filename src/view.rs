@@ -8,6 +8,9 @@ use crate::engine::{Engine, FloatRegister, Instruction, Region};
 use crate::session::Session;
 use crate::text::{Line, Style, Target, columns};
 
+/// Columns that disassembly with bytes should have besides the address.
+const MIN_CODE_WIDTH: usize = 42;
+
 /// An address or general register, with all its digits.
 pub fn word(engine: &Engine, value: u64) -> String {
     format!("0x{value:0width$x}", width = engine.arch().word_size * 2)
@@ -35,10 +38,17 @@ pub fn chain(engine: &Engine, value: u64) -> Line {
     })
 }
 
-/// Words of memory and what they point to, one per line, with the distance of each
-/// from an origin.
-pub fn telescope(session: &Session, start: u64, count: usize, origin: u64) -> Vec<Line> {
+/// Words of memory and what they point to, one per line. If there is room, with the
+/// distance of each from an origin.
+pub fn telescope(
+    session: &Session,
+    start: u64,
+    count: usize,
+    origin: u64,
+    width: usize,
+) -> Vec<Line> {
     let engine = &session.engine;
+    let has_distance = width >= 2 * word(engine, 0).len() + "│+0x0000: ".len();
     let size = engine.arch().word_size;
     let registers = engine.arch().registers.iter().zip(engine.registers());
     let registers: Vec<_> = registers
@@ -59,8 +69,12 @@ pub fn telescope(session: &Session, start: u64, count: usize, origin: u64) -> Ve
         };
         let sign = if address < origin { '-' } else { '+' };
         let distance = address.abs_diff(origin);
+        let gap = match has_distance {
+            true => format!("│{sign}0x{distance:04x}: "),
+            false => ": ".to_owned(),
+        };
         let mut line = Line::new(pointer_style(engine, address), word(engine, address))
-            .add(Style::Dim, format!("│{sign}0x{distance:04x}: "))
+            .add(Style::Dim, gap)
             .add(style, word(engine, value))
             .append(chain(engine, value));
         let here = registers.iter().filter(|(_, value)| *value == address);
@@ -167,15 +181,12 @@ fn join(numbers: impl Iterator<Item = String>) -> String {
 
 /// How many bytes a row of a hex dump has.
 pub fn bytes_per_row(engine: &Engine, width: usize) -> usize {
-    if dump_width(engine, 16) <= width {
-        16
-    } else {
-        8
-    }
+    let fits = |per_row: &usize| dump_width(engine, *per_row) <= width;
+    [16, 8].into_iter().find(fits).unwrap_or(4)
 }
 
 /// The address, gaps, two digits and a space per byte, and the text in its borders.
-fn dump_width(engine: &Engine, per_row: usize) -> usize {
+pub fn dump_width(engine: &Engine, per_row: usize) -> usize {
     word(engine, 0).len() + 2 + per_row * 3 + 2 + per_row + 2
 }
 
@@ -241,9 +252,11 @@ pub fn regions(engine: &Engine) -> Vec<Line> {
     lines.collect()
 }
 
-/// Disassembly, with an arrow at the instruction pointer.
-pub fn code(session: &Session, instructions: &[Instruction]) -> Vec<Line> {
+/// Disassembly, with an arrow at the instruction pointer. The bytes are left out if
+/// that would leave little room for the instructions.
+pub fn code(session: &Session, instructions: &[Instruction], width: usize) -> Vec<Line> {
     let engine = &session.engine;
+    let has_bytes = width >= word(engine, 0).len() + MIN_CODE_WIDTH;
     let ip = engine.ip();
     let longest = instructions
         .iter()
@@ -259,11 +272,12 @@ pub fn code(session: &Session, instructions: &[Instruction]) -> Vec<Line> {
             .iter()
             .map(|byte| format!("{byte:02x} "))
             .collect();
+        let bytes = match has_bytes {
+            true => format!("  {bytes:<0$} ", longest * 3),
+            false => "  ".to_owned(),
+        };
         let text = Line::new(style(Style::Code), word(engine, instruction.address))
-            .add(
-                style(Style::Dim),
-                format!("  {bytes:<width$} ", width = longest * 3),
-            )
+            .add(style(Style::Dim), bytes)
             .add(style(Style::Plain), instruction.text())
             .tag(Target::Instruction(instruction.address));
         Line::new(Style::Error, if is_breakpoint { "●" } else { " " })

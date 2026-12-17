@@ -6,6 +6,9 @@ use crate::text::{Line, Style, Target};
 
 pub const SELECTED: Look = Look::new().add_modifier(Modifier::REVERSED);
 
+/// Where a panel goes when it is dropped.
+pub const DROP: Look = Look::new().bg(Color::Blue);
+
 pub fn look(style: Style) -> Look {
     let plain = Look::new();
     match style {

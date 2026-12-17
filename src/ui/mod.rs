@@ -2,12 +2,15 @@
 
 mod context;
 mod edit;
+mod layout;
+mod mouse;
 mod prompt;
 mod select;
 mod theme;
 
 use std::collections::VecDeque;
 use std::io::{self, stdout};
+use std::iter;
 use std::time::Duration;
 
 use num_bigint::BigInt;
@@ -15,38 +18,32 @@ use num_traits::ToPrimitive;
 use ratatui::Frame;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    KeyModifiers,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::style::Print;
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Text;
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Clear, Paragraph};
 
 use crate::error::{Error, Result};
 use crate::session::{Session, Status};
 use crate::text::{Line, Style, Target, columns};
 use crate::view::word;
-use context::Panel;
+use context::{Panel, Sizes};
 use edit::{Edit, Purpose};
+use layout::{Axis, Layout, Side};
+use mouse::Drag;
 use prompt::Prompt;
 use select::{Pane, View};
 
-const MIN_OUTPUT_ROWS: usize = 5;
-/// The same while a panel is in use, which then needs the room more.
-const MIN_OUTPUT_ROWS_ASIDE: usize = 3;
-/// The title of the output, the prompt and the list of keys.
-const FIXED_ROWS: usize = 3;
 const MAX_LOG: usize = 10_000;
 /// How long to execute between looking at the keyboard.
 const SLICE: Duration = Duration::from_millis(30);
-/// Rows that the mouse wheel scrolls by.
-const WHEEL_ROWS: usize = 3;
-/// The columns before an address in the code panel, where breakpoints are drawn.
-const GUTTER: usize = 3;
-/// Report clicks and the wheel. What crossterm offers also reports every movement.
-const MOUSE_ON: Print<&str> = Print("\x1b[?1000h\x1b[?1006h");
-const MOUSE_OFF: Print<&str> = Print("\x1b[?1006l\x1b[?1000l");
+/// Report clicks, dragging and the wheel. What crossterm offers also reports every
+/// movement.
+const MOUSE_ON: Print<&str> = Print("\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+const MOUSE_OFF: Print<&str> = Print("\x1b[?1006l\x1b[?1002l\x1b[?1000l");
 
 /// Take over the terminal until the user quits.
 pub fn run(session: Session) -> io::Result<()> {
@@ -86,10 +83,16 @@ pub struct App {
     /// The step or run command that an empty line repeats.
     repeat: Option<String>,
     view: View,
-    /// What the panels looked like when they were last drawn, and the row of the
-    /// prompt below them.
+    layout: Layout,
+    /// The layout was just changed.
+    is_rearranged: bool,
+    /// The panel that has the screen to itself, apart from a little output.
+    zoomed: Option<Pane>,
+    /// What was where when it was last drawn. The panels do not include the output.
     panels: Vec<Panel>,
-    prompt_row: usize,
+    output: Rect,
+    prompt_row: u16,
+    drag: Option<Drag>,
     /// The value being entered, in place of the prompt.
     edit: Option<Edit>,
 }
@@ -107,8 +110,13 @@ impl App {
             queue: VecDeque::new(),
             repeat: None,
             view: View::default(),
+            layout: Layout::default(),
+            is_rearranged: false,
+            zoomed: None,
             panels: Vec::new(),
+            output: Rect::default(),
             prompt_row: 0,
+            drag: None,
             edit: None,
         };
         let version = env!("CARGO_PKG_VERSION");
@@ -186,10 +194,20 @@ impl App {
             }
             return;
         }
+        let was_dragging = self.drag.take().is_some();
+        if was_dragging && key.code == KeyCode::Esc {
+            return;
+        }
         if self.edit.is_some() {
             return self.press_in_edit(key, &event);
         }
+        // Not every terminal reports both
+        let is_move = [KeyModifiers::SHIFT, KeyModifiers::ALT].contains(&key.modifiers);
         match key.code {
+            KeyCode::Left if is_move => self.shift_panel(Side::Left),
+            KeyCode::Right if is_move => self.shift_panel(Side::Right),
+            KeyCode::Up if is_move => self.shift_panel(Side::Above),
+            KeyCode::Down if is_move => self.shift_panel(Side::Below),
             KeyCode::Char('g') if is_control => self.ask_for_address(),
             _ if self.view.selected.is_some() => self.press_in_panel(key, &event),
             KeyCode::Char(letter) if is_control => self.control(letter, &event),
@@ -232,6 +250,8 @@ impl App {
             }
             KeyCode::F(1) => self.submit("help"),
             KeyCode::F(2) => self.toggle_breakpoint(self.session.engine.ip()),
+            KeyCode::F(3) if self.session.show_panels => self.rearrange(self.layout.next()),
+            KeyCode::F(4) => self.toggle_zoom(),
             KeyCode::F(7) => self.submit("step"),
             KeyCode::F(9) => self.submit("run"),
             _ => self.prompt.edit(event),
@@ -296,11 +316,12 @@ impl App {
         if !self.session.show_panels {
             return;
         }
-        let has_watch = !self.session.watches.is_empty();
-        let all = Pane::ALL.into_iter();
-        let mut stops: Vec<_> = all.map(Some).collect();
-        stops.retain(|pane| *pane != Some(Pane::Watch) || has_watch);
-        stops.push(None);
+        let panes = self.layout.panes().into_iter();
+        let panes = panes.filter(|pane| Some(*pane) != self.hidden());
+        // The output has nothing to select, but the prompt
+        let stops: Vec<_> = panes
+            .map(|pane| Some(pane).filter(|pane| *pane != Pane::Output))
+            .collect();
         let here = self.view.pane();
         let here = stops.iter().position(|pane| *pane == here).unwrap_or(0);
         let next = here + if forward { 1 } else { stops.len() - 1 };
@@ -311,6 +332,39 @@ impl App {
             }
             None => self.view.leave(),
         }
+    }
+
+    /// The panel that has nothing to show.
+    fn hidden(&self) -> Option<Pane> {
+        let has_watch = !self.session.watches.is_empty();
+        (!has_watch).then_some(Pane::Watch)
+    }
+
+    /// The panel that keys go to.
+    fn current(&self) -> Pane {
+        self.view.pane().unwrap_or(Pane::Output)
+    }
+
+    fn toggle_zoom(&mut self) {
+        self.zoomed = match self.zoomed {
+            None if self.session.show_panels => Some(self.current()),
+            _ => None,
+        };
+    }
+
+    /// Move the current panel one step.
+    fn shift_panel(&mut self, side: Side) {
+        if self.session.show_panels {
+            let mut layout = self.layout.clone();
+            layout.shift(self.current(), side, self.hidden());
+            self.rearrange(layout);
+        }
+    }
+
+    fn rearrange(&mut self, layout: Layout) {
+        self.layout = layout;
+        self.zoomed = None;
+        self.is_rearranged = true;
     }
 
     /// Give the selection the room it needs, even after long output.
@@ -324,7 +378,7 @@ impl App {
             return;
         };
         let rows = self.panels.iter().find(|panel| panel.pane == pane);
-        let page = rows.map_or(1, |panel| panel.rows.saturating_sub(1).max(1)) as isize;
+        let page = rows.map_or(1, |panel| panel.rows().saturating_sub(1).max(1)) as isize;
         let engine = &self.session.engine;
         match key.code {
             KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => {
@@ -355,63 +409,6 @@ impl App {
             _ => return,
         }
         self.favor_selection();
-    }
-
-    fn mouse(&mut self, mouse: MouseEvent) {
-        // While something is executing, things move before they can be clicked
-        if self.status == Status::Busy {
-            return;
-        }
-        let (row, column) = (usize::from(mouse.row), usize::from(mouse.column));
-        let mut top = 0;
-        let hit = self.panels.iter().find_map(|panel| {
-            let inside = row.checked_sub(top).filter(|row| *row <= panel.rows);
-            top += panel.rows + 1;
-            Some((panel, inside?))
-        });
-        match (mouse.kind, hit) {
-            (MouseEventKind::ScrollUp, Some((panel, _))) => {
-                let rows = -(WHEEL_ROWS as isize);
-                self.view.scroll(panel, rows, &self.session.engine);
-            }
-            (MouseEventKind::ScrollDown, Some((panel, _))) => {
-                let rows = WHEEL_ROWS as isize;
-                self.view.scroll(panel, rows, &self.session.engine);
-            }
-            (MouseEventKind::ScrollUp, None) => self.scroll += WHEEL_ROWS,
-            (MouseEventKind::ScrollDown, None) => {
-                self.scroll = self.scroll.saturating_sub(WHEEL_ROWS);
-            }
-            (MouseEventKind::Down(MouseButton::Left), Some((panel, 0))) => {
-                let pane = panel.pane;
-                self.edit = None;
-                self.view.home(pane, &self.session);
-            }
-            (MouseEventKind::Down(MouseButton::Left), Some((panel, row))) => {
-                let Some(target) = select::clicked(&panel.lines()[row - 1], column) else {
-                    return;
-                };
-                let is_gutter = panel.pane == Pane::Code && column < GUTTER;
-                let was_selected = self.view.selected == Some(target);
-                if was_selected && self.edit.is_some() {
-                    return;
-                }
-                self.edit = None;
-                self.view.selected = Some(target);
-                if was_selected || is_gutter {
-                    self.activate();
-                }
-            }
-            (MouseEventKind::Down(MouseButton::Left), None) => {
-                if row != self.prompt_row {
-                    self.edit = None;
-                }
-                if self.edit.is_none() {
-                    self.view.leave();
-                }
-            }
-            _ => {}
-        }
     }
 
     // ----- Changing things ---------------------------------------------------
@@ -539,68 +536,130 @@ impl App {
     // ----- Drawing -----------------------------------------------------------
 
     pub fn draw(&mut self, frame: &mut Frame) {
-        let area = frame.area();
-        let (width, height) = (usize::from(area.width), usize::from(area.height));
-        self.session.width = width;
-
-        // The panels make way for long output
-        let available = height.saturating_sub(FIXED_ROWS);
-        let printed = self.rows_from_end(self.fresh, width, available).len();
-        let least = match self.view.favored {
-            Some(_) => MIN_OUTPUT_ROWS_ASIDE,
-            None => MIN_OUTPUT_ROWS,
-        };
-        let room = available.saturating_sub(printed.max(least));
-        let comfortable = available.saturating_sub((height / 4).max(MIN_OUTPUT_ROWS));
+        let screen = frame.area();
+        let has_keys = screen.height >= 2;
+        let height = screen.height - u16::from(has_keys);
         self.view.follow(&self.session.engine);
-        self.panels = match self.session.show_panels {
-            true => {
-                let comfortable = comfortable.min(room);
-                context::panels(&self.session, &mut self.view, width, room, comfortable)
-            }
-            false => Vec::new(),
+        if self.zoomed.is_some() {
+            self.zoomed = self.view.pane().or(self.zoomed);
+        }
+
+        // Find out where everything goes
+        let rows = usize::from(height).saturating_sub(2);
+        let sizes = Sizes {
+            session: &self.session,
+            view: &self.view,
+            zoomed: self.zoomed,
+            screen,
+            printed: &|width| last_rows(&self.log, self.fresh, width, rows).len(),
         };
+        let wanted = self.visible_layout();
+        let layout = sizes.fit(&wanted, usize::from(screen.width));
+        let (mut areas, mut borders) = (Vec::new(), Vec::new());
+        let area = Rect { height, ..screen };
+        sizes.arrange(&layout, area, &mut areas, &mut borders);
+
+        self.panels.clear();
+        for (pane, area) in areas {
+            if pane == Pane::Output {
+                self.output = area;
+                continue;
+            }
+            let is_zoomed = self.zoomed == Some(pane);
+            let panel = context::panel(&self.session, &mut self.view, pane, area, is_zoomed);
+            self.panels.push(panel);
+        }
+        self.view.reveal = false;
+        if std::mem::take(&mut self.is_rearranged) && layout != wanted {
+            self.fresh = 0;
+            self.scroll = 0;
+            let text = "warning: Too narrow for all these columns, so some are stacked for now";
+            self.print(Line::new(Style::Warning, text));
+        }
         let pane = self.view.pane();
         if self.panels.iter().all(|panel| Some(panel.pane) != pane) {
             self.view.leave(); // There was no room for it
         }
-        let mut lines = Vec::new();
-        for panel in &self.panels {
-            lines.push(context::title(panel.title.clone(), width));
-            lines.extend(panel.lines());
-        }
-        let panel_rows = lines.len();
 
-        self.page = available.saturating_sub(lines.len());
-        let mut output = self.rows_from_end(usize::MAX, width, self.page + self.scroll);
+        for panel in &self.panels {
+            let selected = self.view.selected;
+            let lines = panel.lines().iter();
+            let lines = lines.map(|line| theme::paint_selected(line, selected));
+            let text: Text = iter::once(theme::paint(&panel.title))
+                .chain(lines)
+                .collect();
+            frame.render_widget(text, panel.area);
+        }
+        for border in borders {
+            let line = Line::new(Style::Dim, "│");
+            let rows = iter::repeat_n(theme::paint(&line), usize::from(border.height));
+            frame.render_widget(rows.collect::<Text>(), border);
+        }
+        self.draw_output(frame);
+        if has_keys {
+            let keys = self.keys(usize::from(screen.width));
+            let y = screen.height - 1;
+            let height = 1;
+            frame.render_widget(
+                theme::paint(&keys),
+                Rect {
+                    y,
+                    height,
+                    ..screen
+                },
+            );
+        }
+        if let Some(area) = self.drop_area() {
+            frame.buffer_mut().set_style(area, theme::DROP);
+        }
+    }
+
+    /// All panels that can be seen, if there is enough room.
+    fn visible_layout(&self) -> Layout {
+        let output = Layout::from(Pane::Output);
+        match self.zoomed {
+            _ if !self.session.show_panels => output,
+            Some(Pane::Output) => output,
+            Some(pane) => Layout::split(Axis::Down, vec![pane.into(), output]),
+            None => match self.hidden() {
+                Some(pane) => self.layout.without(pane),
+                None => self.layout.clone(),
+            },
+        }
+    }
+
+    /// Draw the output, and the prompt right below it.
+    fn draw_output(&mut self, frame: &mut Frame) {
+        let area = self.output;
+        let (width, height) = (usize::from(area.width), usize::from(area.height));
+        self.session.width = width;
+        self.page = height.saturating_sub(2);
+        let mut output = last_rows(&self.log, usize::MAX, width, self.page + self.scroll);
         self.scroll = self.scroll.min(output.len().saturating_sub(self.page));
         output.truncate(output.len() - self.scroll);
         let output = output.split_off(output.len().saturating_sub(self.page));
 
-        let name = match self.scroll {
-            0 => "output".to_owned(),
-            rows => format!("output, {rows} more below"),
-        };
-        lines.push(context::title(Line::new(Style::Name, name), width));
-        // The output starts right below the panels and the prompt follows it
-        lines.extend(output);
-        self.prompt_row = lines.len().min(height.saturating_sub(2));
-        let selected = |row| self.view.selected.filter(|_| row < panel_rows);
-        let text = lines.iter().enumerate();
-        let text: Text = text
-            .map(|(row, line)| theme::paint_selected(line, selected(row)))
-            .collect();
-        frame.render_widget(text, area);
-
-        let row = |y: usize| Rect::new(0, y as u16, area.width, 1).intersection(area);
-        self.draw_prompt(frame, row(self.prompt_row));
-        if height >= 2 {
-            let keys = self.keys().truncate(width);
-            frame.render_widget(theme::paint(&keys), row(height - 1));
+        let mut name = Line::new(Style::Name, "output");
+        if self.scroll > 0 {
+            name = name.add(Style::Name, format!(", {} more below", self.scroll));
         }
+        if self.zoomed == Some(Pane::Output) {
+            name = name.add(Style::Plain, ", zoomed");
+        }
+        let title = context::title(name, width);
+        let lines: Text = iter::once(&title)
+            .chain(&output)
+            .map(theme::paint)
+            .collect();
+        frame.render_widget(lines, area);
+        self.prompt_row = area.y + (output.len() + 1).min(height.saturating_sub(1)) as u16;
+        let (y, height) = (self.prompt_row, 1);
+        self.draw_prompt(frame, Rect { y, height, ..area }.intersection(area));
     }
 
     fn draw_prompt(&self, frame: &mut Frame, area: Rect) {
+        // Nothing of the output may shine through
+        frame.render_widget(Clear, area);
         if self.status == Status::Busy {
             let line = Line::new(Style::Warning, "Running, Ctrl+C stops");
             frame.render_widget(theme::paint(&line), area);
@@ -660,13 +719,21 @@ impl App {
         Line::new(Style::Current, name).add(Style::Plain, " ➤ ")
     }
 
-    /// The keys that do something at the moment.
-    fn keys(&self) -> Line {
+    /// The keys that do something at the moment, as many as fit. The most useful
+    /// ones come first.
+    fn keys(&self, width: usize) -> Line {
         let arch = self.session.engine.arch();
         let home = self.view.pane().and_then(|pane| pane.pointer(arch));
         let home = home.map(|name| format!("to ${name}"));
+        let zoom = if self.zoomed.is_some() {
+            "unzoom"
+        } else {
+            "zoom"
+        };
         let mut keys = Vec::new();
-        if let Some(edit) = &self.edit {
+        if let Some(drag) = &self.drag {
+            return drag.explain();
+        } else if let Some(edit) = &self.edit {
             let action = match edit.purpose {
                 Purpose::GoTo => "go",
                 _ => "set",
@@ -681,34 +748,40 @@ impl App {
             };
             keys.extend([("Enter", action), ("Arrows", "move")]);
             keys.extend(home.iter().map(|home| ("Home", home.as_str())));
-            keys.extend([("Ctrl+G", "go to"), ("Tab", "next"), ("Esc", "prompt")]);
+            keys.extend([("Ctrl+G", "go to"), ("F4", zoom), ("Esc", "prompt")]);
+            keys.extend([("Tab", "next"), ("Shift+Arrows", "arrange")]);
+            keys.extend([("F3", "layout"), ("F7", "step"), ("F9", "run")]);
         } else {
-            keys.extend([("F1", "help"), ("F2", "break"), ("F7", "step")]);
-            keys.extend([("F9", "run"), ("Tab", "panels")]);
-            keys.extend([("PgUp/Dn", "scroll"), ("Ctrl+D", "quit")]);
+            keys.extend([("F1", "help"), ("F2", "break"), ("F3", "layout")]);
+            keys.extend([("F4", zoom), ("F7", "step"), ("F9", "run")]);
+            keys.extend([("Tab", "panels"), ("Ctrl+D", "quit")]);
+            keys.extend([("PgUp/Dn", "scroll"), ("Shift+Arrows", "arrange")]);
         }
         let mut line = Line::default();
         for (i, (key, action)) in keys.into_iter().enumerate() {
             let gap = if i == 0 { "" } else { "  " };
-            line = line
-                .add(Style::Name, format!("{gap}{key}"))
-                .add(Style::Dim, format!(" {action}"));
+            let next = Line::new(Style::Name, format!("{gap}{key}"));
+            let next = next.add(Style::Dim, format!(" {action}"));
+            if line.width() + next.width() > width {
+                break;
+            }
+            line = line.append(next);
         }
         line
     }
+}
 
-    /// The end of the log, broken into rows: at most `rows` of them, from at most
-    /// the last `count` lines.
-    fn rows_from_end(&self, count: usize, width: usize, rows: usize) -> Vec<Line> {
-        let mut result = Vec::new();
-        for line in self.log.iter().rev().take(count) {
-            if result.len() >= rows {
-                break;
-            }
-            result.extend(line.wrap(width).into_iter().rev());
+/// The end of the log, broken into rows: at most `rows` of them, from at most the
+/// last `count` lines.
+fn last_rows(log: &VecDeque<Line>, count: usize, width: usize, rows: usize) -> Vec<Line> {
+    let mut result = Vec::new();
+    for line in log.iter().rev().take(count) {
+        if result.len() >= rows {
+            break;
         }
-        result.truncate(rows);
-        result.reverse();
-        result
+        result.extend(line.wrap(width).into_iter().rev());
     }
+    result.truncate(rows);
+    result.reverse();
+    result
 }

@@ -12,11 +12,18 @@ pub enum Pane {
     Stack,
     Code,
     Watch,
+    /// What commands printed, and the prompt. Selecting it selects nothing in it.
+    Output,
 }
 
 impl Pane {
-    /// From top to bottom.
-    pub const ALL: [Pane; 4] = [Pane::Registers, Pane::Stack, Pane::Code, Pane::Watch];
+    pub const ALL: [Pane; 5] = [
+        Pane::Registers,
+        Pane::Stack,
+        Pane::Code,
+        Pane::Watch,
+        Pane::Output,
+    ];
 
     pub fn of(target: Target) -> Self {
         match target {
@@ -32,7 +39,7 @@ impl Pane {
         let id = match self {
             Pane::Stack => arch.sp,
             Pane::Code => arch.ip,
-            Pane::Registers | Pane::Watch => return None,
+            _ => return None,
         };
         let register = arch.registers.iter().find(|r| r.in_panel && r.id == id);
         register.map(|register| register.short_name())
@@ -60,7 +67,7 @@ pub struct View {
     pub registers: usize,
     pub watch: usize,
     /// The architecture and instruction pointer at the last call of `follow`.
-    seen: Option<(&'static str, u64)>,
+    pub(super) seen: Option<(&'static str, u64)>,
 }
 
 impl View {
@@ -106,8 +113,20 @@ impl View {
                 let watch = session.watches.first();
                 watch.map(|watch| Target::Byte(0, watch.address))
             }
+            Pane::Output => None,
         };
         self.reveal = false;
+    }
+
+    /// Whether a panel shows something other than where it starts.
+    pub fn is_moved(&self, pane: Pane) -> bool {
+        match pane {
+            Pane::Registers => self.registers > 0,
+            Pane::Stack => self.stack.is_some(),
+            Pane::Code => self.code.is_some(),
+            Pane::Watch => self.watch > 0,
+            Pane::Output => false,
+        }
     }
 
     /// Return a panel to where it starts, and select that.
@@ -117,6 +136,7 @@ impl View {
             Pane::Stack => (self.stack, self.origin) = (None, None),
             Pane::Code => self.code = None,
             Pane::Watch => self.watch = 0,
+            Pane::Output => {}
         }
         self.enter(pane, session);
     }
@@ -189,6 +209,7 @@ impl View {
                     self.code = Some(instructions_away(engine, top, rows));
                 }
             }
+            Pane::Output => {}
         }
         self.reveal = false;
     }
