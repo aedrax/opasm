@@ -12,7 +12,17 @@ You type assembly. It runs. You see what happened.
 
 ## Install
 
-You need [Rust](https://rustup.rs) 1.88 or newer. The three engines are compiled from source, which takes a minute or more the first time and needs CMake, Python 3, a C++ compiler and libclang:
+Download opasm, unpack it, and start `opasm` in a terminal:
+
+| System | Download |
+|---|---|
+| macOS 11 or newer, Apple Silicon and Intel | [opasm-macos-universal.zip](https://github.com/aedrax/opasm/releases/latest/download/opasm-macos-universal.zip) |
+| Linux x86-64 with glibc 2.34 or newer, such as Ubuntu 22.04 and Debian 12 | [opasm-linux-x86_64.tar.gz](https://github.com/aedrax/opasm/releases/latest/download/opasm-linux-x86_64.tar.gz) |
+| Windows 10 or newer, x64 | [opasm-windows-x64.zip](https://github.com/aedrax/opasm/releases/latest/download/opasm-windows-x64.zip) |
+
+### From source
+
+You need [Rust](https://rustup.rs) 1.88 or newer. The three engines are compiled too, which takes a minute or more the first time and needs CMake, Python 3, a C++ compiler and libclang:
 
 ```bash
 xcode-select --install && brew install cmake    # macOS
@@ -26,7 +36,7 @@ cargo install --git https://github.com/aedrax/opasm
 opasm
 ```
 
-Or from a clone, `cargo run --release`. Windows is not supported.
+Or from a clone, `cargo run --release`. On Windows, install Visual Studio's C++ tools and LLVM as well, and build from a clone, because it contains settings that `cargo install --git` does not read.
 
 ## What it does
 
@@ -186,6 +196,8 @@ cargo fmt
 `tests/golden` holds results recorded from version 1, which was written in Python.
 
 Keystone loops forever on some invalid input, so `assembler` runs it in a child process with a time limit.
+
+Pushing a tag such as `v2.0.0` makes a release: GitHub runs the tests, builds opasm for every system and publishes the files. The same workflow can be started by hand to only build them. The macOS program is signed and notarized if these repository secrets are set: `MACOS_CERTIFICATE` (a Developer ID Application certificate as base64 of a `.p12` file), `MACOS_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_KEY` (the text of an App Store Connect `.p8` key), `MACOS_NOTARY_KEY_ID` and `MACOS_NOTARY_ISSUER_ID`.
 
 ## License
 
