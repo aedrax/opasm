@@ -2,3 +2,9 @@
 # Visual C++ runtime
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Microsoft's compiler does not align the vector registers that Unicorn emulates, and the
+# AVX instructions that Unicorn would use for them crash if they are not aligned. This
+# makes it see a processor without AVX.
+[env]
+CFLAGS_x86_64_pc_windows_msvc = "/Dbit_OSXSAVE=0"
