@@ -147,7 +147,7 @@ fn predictions_match_what_happens() {
         let sources: Vec<&str> = lines.iter().map(String::as_str).collect();
         let assembler = Assembler::new(arch.ks.0, arch.ks.1).unwrap();
         let codes = assembler
-            .assemble_each(&sources, arch.code_base, |_| false)
+            .assemble_each(&sources, arch.code_base, false)
             .unwrap();
         assert_eq!(codes.len(), lines.len());
 

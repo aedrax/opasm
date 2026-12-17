@@ -12,7 +12,6 @@ publish = false # Keystone is a git dependency, which crates.io does not accept
 capstone = "0.14"
 # The first upstream commit that builds with CMake 4. The crates.io versions do not.
 keystone = { git = "https://github.com/keystone-engine/keystone", rev = "0d9567f08c" }
-libc = "0.2"
 num-bigint = "0.5"
 num-traits = "0.2"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "std"] }
@@ -27,6 +26,9 @@ unicorn-engine = { version = "2.1.5", default-features = false, features = [
     "arch_mips",
     "arch_ppc",
 ] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 proptest = "1"

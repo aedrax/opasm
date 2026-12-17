@@ -505,7 +505,7 @@ fn commands_do_not_hide_instructions() {
     for name in ARCHES {
         let arch = Arch::get(name).unwrap();
         let assembler = Assembler::new(arch.ks.0, arch.ks.1).unwrap();
-        let results = assembler.assemble_each(&lines, 0, |_| false).unwrap();
+        let results = assembler.assemble_each(&lines, 0, false).unwrap();
         assert_eq!(results.len(), lines.len());
         for (line, result) in lines.iter().zip(results) {
             let error = result.expect_err(line).message;

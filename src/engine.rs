@@ -502,7 +502,7 @@ impl Engine {
         // unless the whole file had the same problem
         let is_bad = |result: &std::result::Result<_, AsmError>| matches!(result, Err(error) if !error.missing_symbol);
         let texts: Vec<&str> = lines.iter().map(|(_, text)| *text).collect();
-        if let Ok(results) = self.assembler.assemble_each(&texts, address, is_bad)
+        if let Ok(results) = self.assembler.assemble_each(&texts, address, true)
             && let Some(((number, text), Err(bad))) = lines
                 .iter()
                 .zip(&results)

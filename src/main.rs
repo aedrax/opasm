@@ -6,6 +6,8 @@ use opasm::session::{Session, Status};
 use opasm::ui;
 
 fn main() -> ExitCode {
+    #[cfg(not(unix))]
+    opasm::assembler::serve();
     match Session::new().and_then(run) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
