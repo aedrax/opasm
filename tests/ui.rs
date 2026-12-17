@@ -1334,11 +1334,11 @@ fn lines_below_each_other_can_be_dragged() {
     screen.enter("help");
     assert_eq!(rows(&mut screen), [0, stack, code, output - 3]);
 
-    // In a larger terminal, registers keep their rows and the others get more
+    // All of them get more in a larger terminal, and the same again in this one
     screen.resize(100, 100);
     let [_, large_stack, large_code, large_output] = rows(&mut screen);
-    assert_eq!(large_stack, stack);
-    assert!(large_code > code && large_output - large_code > output - 3 - code);
+    assert!(large_stack > stack && large_code - large_stack > code - stack);
+    assert!(large_output - large_code > output - 3 - code && large_output < 70);
     screen.resize(100, 50);
     assert_eq!(rows(&mut screen), [0, stack, code, output - 3]);
 
@@ -1361,6 +1361,52 @@ fn lines_below_each_other_can_be_dragged() {
     screen.pull((10, 0), (50, code + 1));
     assert!(screen.text().contains("registers goes above code"));
     screen.press(KeyCode::Esc);
+}
+
+#[test]
+fn registers_and_watched_memory_keep_the_rows_they_need() {
+    let check = |screen: &mut Screen| {
+        let text = screen.text();
+        assert!(!text.contains("more below"), "{text}");
+    };
+    for (layout, panel) in [(0, "code"), (1, "output")] {
+        let mut screen = Screen::new(session("x64"), 100, 60);
+        screen.tap(KeyCode::F(3), layout);
+        let row = screen.row_of(panel);
+        screen.pull((5, row), (5, row - 2));
+        screen.drop(5, row - 2);
+        assert_eq!(screen.row_of(panel), row - 2);
+
+        // All of them can be seen, whatever the architecture
+        for arch in ARCHES {
+            screen.enter(&format!("arch {arch}"));
+            check(&mut screen);
+            screen.enter("help");
+            check(&mut screen);
+        }
+        if layout > 0 {
+            continue; // The line would be next to watched memory
+        }
+        screen.enter("arch x64");
+        screen.enter("watch $rsp 32");
+        check(&mut screen);
+        screen.enter("watch $rip 64");
+        check(&mut screen);
+        assert!(
+            screen.text().contains("0x0000000000400030  "),
+            "{}",
+            screen.text()
+        );
+    }
+
+    // Unless the line is next to them
+    let mut screen = Screen::new(session("x64"), 100, 60);
+    let stack = screen.row_of("stack");
+    screen.pull((5, stack), (5, 5));
+    screen.drop(5, 5);
+    assert!(screen.text().contains(" more below ────"));
+    screen.enter("arch arm64");
+    assert_eq!(screen.row_of("stack"), 5);
 }
 
 #[test]

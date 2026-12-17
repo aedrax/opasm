@@ -43,7 +43,9 @@ impl App {
         }
         let divider = layout.between(one, other)?;
         let (found, parts) = layout.around(&divider)?;
-        if found != axis {
+        // In a very short terminal, there may be columns with nothing in them
+        let is_empty = |part: &Part| self.size_of(part, Axis::Across) == Some(0);
+        if found != axis || axis == Axis::Across && parts.iter().any(is_empty) {
             return None;
         }
         let spare = |i: usize| {
@@ -59,7 +61,31 @@ impl App {
             i32::from(size).saturating_sub(least as i32).max(0)
         };
         let (back, ahead) = (spare(divider.one), spare(divider.other));
-        layout.choose_sizes(&divider, |part| self.size_of(part, axis));
+        // Some panels go on having the size of what they show, if they do so now and are
+        // not next to the line
+        let choose = |free: &[Pane]| {
+            let mut layout = layout.clone();
+            layout.choose_sizes(&divider, |part| {
+                let panes = part.layout.panes();
+                let has = |pane| panes.contains(&pane);
+                let is_fixed = [one, other, Pane::Output].into_iter().any(has);
+                let size = self.size_of(part, axis);
+                let is_free = part.size.is_none() && !is_fixed && size != Some(0);
+                size.filter(|_| !is_free || !free.iter().copied().any(has))
+            });
+            layout
+        };
+        let mut free = Vec::new();
+        if axis == Axis::Down {
+            let areas = self.arrange(&choose(&free)).areas;
+            for pane in [Pane::Registers, Pane::Watch] {
+                free.push(pane);
+                if self.arrange(&choose(&free)).areas != areas {
+                    free.pop();
+                }
+            }
+        }
+        let layout = choose(&free);
         Some(Resize {
             axis,
             before: self.layout.clone(),
@@ -130,12 +156,13 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(300))]
 
-        /// Picking up a line changes nothing, and moving it only what is next to it.
+        /// Picking up a line and moving it changes only the sizes that are next to it. For a
+        /// line between columns, rows may follow what then fits into them.
         #[test]
         fn lines_move_exactly(
             arch in prop::sample::select(vec!["x64", "arm", "ppc64", "mips32"]),
             moves in prop::collection::vec((0..5usize, 0..4usize), 0..12),
-            (width, height) in (60..220u16, 12..90u16),
+            (width, height) in (20..220u16, 3..90u16),
             selected in 0..5usize,
             has_watch in any::<bool>(),
             steps in prop::collection::vec((0..5usize, 0..5usize, any::<bool>(), -40..40i32), 1..6),
@@ -166,20 +193,26 @@ mod tests {
                 let Some(resize) = app.resize_between(axis, one, other) else {
                     continue;
                 };
+                let found = |app: &App| -> Vec<_> {
+                    let (_, parts) = app.layout.around(&resize.divider).unwrap();
+                    parts.iter().map(|part| app.size_of(part, axis)).collect()
+                };
+                app.layout = resize.layout.clone();
+                let start = found(&app);
+                // Those without a chosen size keep the one they have
+                let expected = |app: &App| -> Vec<_> {
+                    let (_, parts) = app.layout.around(&resize.divider).unwrap();
+                    parts.iter().zip(&start).map(|(part, old)| part.size.or(*old)).collect()
+                };
                 app.layout = resize.moved(0);
                 let same = areas(&mut app, &mut terminal);
-                let (_, parts) = app.layout.around(&resize.divider).unwrap();
-                let found: Vec<_> = parts.iter().map(|part| app.size_of(part, axis)).collect();
-                let chosen: Vec<_> = parts.iter().map(|part| part.size).collect();
-                prop_assert_eq!(found, chosen, "{:?}", app.layout);
+                prop_assert_eq!(found(&app), expected(&app), "{:?}", app.layout);
                 prop_assert!(is_row || same == before, "{same:?} {before:?} {:?}", app.layout);
 
                 app.layout = resize.moved(by);
                 let after = areas(&mut app, &mut terminal);
+                prop_assert_eq!(found(&app), expected(&app), "{:?}", app.layout);
                 let (_, parts) = app.layout.around(&resize.divider).unwrap();
-                let found: Vec<_> = parts.iter().map(|part| app.size_of(part, axis)).collect();
-                let chosen: Vec<_> = parts.iter().map(|part| part.size).collect();
-                prop_assert_eq!(found, chosen, "{:?}", app.layout);
                 // Other widths can change which heights are the best, but not the reverse
                 let moved = parts.iter().flat_map(|part| part.layout.panes());
                 let moved: Vec<_> = moved.collect();

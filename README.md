@@ -104,7 +104,7 @@ Drag a panel by the name in its title, and the part of the screen where it will 
 
 The keys move the current panel one step at a time: past its neighbor, beside it, out of its row or column, and finally to the edge of the screen. At the prompt, they move the output.
 
-Drag the lines to change the sizes: the one between two columns, or the one to the left of a panel's name for the rows above and below it. The topmost panel has nothing above it, so its line moves the panel instead. Sizes you have chosen stay the same whatever the panels show, and change only with the size of the terminal. Where you have not chosen any, they follow the contents.
+Drag the lines to change the sizes: the one between two columns, or the one to the left of a panel's name for the rows above and below it. The topmost panel has nothing above it, so its line moves the panel instead. Sizes you have chosen stay the same whatever the panels show, and change only with the size of the terminal. Registers and watched memory still get the rows they need, unless you have moved a line next to them.
 
 F3 returns to automatic sizes first. Then it goes through three layouts: everything in one column, two columns above the output, and two columns from top to bottom. After you have moved something, it starts with the first one.
 

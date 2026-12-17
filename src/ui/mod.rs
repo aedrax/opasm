@@ -107,6 +107,7 @@ pub struct App {
     /// The panel that has the screen to itself, apart from a little output.
     zoomed: Option<Pane>,
     /// What was where when it was last drawn. The panels do not include the output.
+    screen: Rect,
     panels: Vec<Panel>,
     output: Rect,
     output_title: Line,
@@ -114,6 +115,15 @@ pub struct App {
     drag: Option<Drag>,
     /// The value being entered, in place of the prompt.
     edit: Option<Edit>,
+}
+
+/// Where everything goes.
+struct Arrangement {
+    areas: Vec<(Pane, Rect)>,
+    /// The lines between columns.
+    borders: Vec<Rect>,
+    /// The terminal is too narrow for the layout, so it looks different.
+    is_stacked: bool,
 }
 
 impl App {
@@ -134,6 +144,7 @@ impl App {
             is_rearranged: false,
             is_stacked: false,
             zoomed: None,
+            screen: Rect::default(),
             panels: Vec::new(),
             output: Rect::default(),
             output_title: Line::default(),
@@ -600,29 +611,16 @@ impl App {
     pub fn draw(&mut self, frame: &mut Frame) {
         let screen = frame.area();
         let has_keys = screen.height >= 2;
-        let height = screen.height - u16::from(has_keys);
         self.view.follow(&self.session.engine);
         if self.zoomed.is_some() {
             self.zoomed = self.view.pane().or(self.zoomed);
         }
 
-        // Find out where everything goes
-        let rows = usize::from(height).saturating_sub(2);
-        let sizes = Sizes {
-            session: &self.session,
-            view: &self.view,
-            zoomed: self.zoomed,
-            screen,
-            printed: &|width| last_rows(&self.log, self.fresh, width, rows).len(),
-        };
-        let wanted = self.visible_layout();
-        let layout = sizes.fit(&wanted, usize::from(screen.width));
-        let (mut areas, mut borders) = (Vec::new(), Vec::new());
-        let area = Rect { height, ..screen };
-        sizes.arrange(&layout, area, &mut areas, &mut borders);
-
+        self.screen = screen;
+        let arrangement = self.arrange(&self.layout);
+        self.is_stacked = arrangement.is_stacked;
         self.panels.clear();
-        for (pane, area) in areas {
+        for (pane, area) in arrangement.areas {
             if pane == Pane::Output {
                 self.output = area;
                 continue;
@@ -632,7 +630,6 @@ impl App {
             self.panels.push(panel);
         }
         self.view.reveal = false;
-        self.is_stacked = layout.automatic() != wanted.automatic();
         if std::mem::take(&mut self.is_rearranged) && self.is_stacked {
             self.warn("Too narrow for all these columns, so some are stacked for now");
         }
@@ -650,7 +647,7 @@ impl App {
                 .collect();
             frame.render_widget(text, panel.area);
         }
-        for border in borders {
+        for border in arrangement.borders {
             let line = Line::new(Style::Dim, "│");
             let rows = iter::repeat_n(theme::paint(&line), usize::from(border.height));
             frame.render_widget(rows.collect::<Text>(), border);
@@ -674,16 +671,40 @@ impl App {
         }
     }
 
-    /// All panels that can be seen, if there is enough room.
-    fn visible_layout(&self) -> Layout {
+    /// Find out where everything in a layout goes.
+    fn arrange(&self, layout: &Layout) -> Arrangement {
+        let screen = self.screen;
+        let height = screen.height - u16::from(screen.height >= 2); // The keys
+        let rows = usize::from(height).saturating_sub(2);
+        let sizes = Sizes {
+            session: &self.session,
+            view: &self.view,
+            zoomed: self.zoomed,
+            screen,
+            printed: &|width| last_rows(&self.log, self.fresh, width, rows).len(),
+        };
+        let wanted = self.visible(layout);
+        let layout = sizes.fit(&wanted, usize::from(screen.width));
+        let (mut areas, mut borders) = (Vec::new(), Vec::new());
+        let area = Rect { height, ..screen };
+        sizes.arrange(&layout, area, &mut areas, &mut borders);
+        Arrangement {
+            areas,
+            borders,
+            is_stacked: layout != wanted,
+        }
+    }
+
+    /// The part of a layout that can be seen, if there is enough room.
+    fn visible(&self, layout: &Layout) -> Layout {
         let output = Layout::from(Pane::Output);
         match self.zoomed {
             _ if !self.session.show_panels => output,
             Some(Pane::Output) => output,
             Some(pane) => Layout::split(Axis::Down, vec![pane.into(), output]),
             None => match self.hidden() {
-                Some(pane) => self.layout.without(pane),
-                None => self.layout.clone(),
+                Some(pane) => layout.without(pane),
+                None => layout.clone(),
             },
         }
     }

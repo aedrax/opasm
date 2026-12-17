@@ -112,13 +112,15 @@ impl Sizes<'_> {
         }
     }
 
-    /// The same layout, with parts below each other that are too narrow side by side.
-    /// In that case all sizes are automatic.
+    /// The same layout, or if it is too wide, one with some parts below each other
+    /// instead of side by side and with automatic sizes.
     pub fn fit(&self, layout: &Layout, width: usize) -> Layout {
-        match least_width(self.session, layout, false) <= width {
-            true => layout.clone(),
-            false => self.stack(&layout.automatic(), width),
+        let automatic = layout.automatic();
+        let stacked = self.stack(&automatic, width);
+        if stacked == automatic {
+            return layout.clone();
         }
+        stacked
     }
 
     fn stack(&self, layout: &Layout, width: usize) -> Layout {
@@ -231,8 +233,10 @@ impl Sizes<'_> {
                     Axis::Down => {
                         let mut needs = self.needs(parts, width, height);
                         for (need, part) in needs.iter_mut().zip(parts) {
-                            let size = part.size.filter(|size| *size > 0);
-                            need.most = size.map_or(need.most, |n| need.least.max(n.into()));
+                            if let Some(size @ 1..) = part.size {
+                                need.most = size.into();
+                                need.least = need.least.min(need.most);
+                            }
                         }
                         needs
                     }
@@ -311,7 +315,8 @@ impl Sizes<'_> {
         let has_registers = |part: &Part| part.layout.panes().contains(&Pane::Registers);
         if let Some(i) = parts.iter().position(has_registers) {
             let others = needs.iter().enumerate().filter(|(j, _)| *j != i);
-            let others = others.map(|(_, need)| match need.rank {
+            let others = others.map(|(j, need)| match need.rank {
+                _ if parts[j].size > Some(0) => parts[j].size.map_or(0, usize::from),
                 OUTPUT_RANK => need.most.max(usize::from(self.screen.height) / 4 + 2),
                 _ => need.most,
             });
@@ -323,19 +328,23 @@ impl Sizes<'_> {
 
     /// Divide rows among the parts of a column, some of which may get none.
     fn heights(&self, parts: &[Part], width: usize, height: usize) -> Vec<usize> {
-        let needs = self.needs(parts, width, height);
-        self.chosen_heights(parts, &needs, height)
-            .unwrap_or_else(|| automatic_heights(&needs, height))
+        self.chosen_heights(parts, width, height)
+            .unwrap_or_else(|| {
+                let parts = parts.iter().map(|part| part.layout.clone().into());
+                let parts: Vec<Part> = parts.collect();
+                automatic_heights(&self.needs(&parts, width, height), height)
+            })
     }
 
     /// The rows that the user chose for the parts of a column, if so and if they fit.
     /// Registers and watched memory keep them, and the others share the rest.
-    fn chosen_heights(&self, parts: &[Part], needs: &[Need], height: usize) -> Option<Vec<usize>> {
+    fn chosen_heights(&self, parts: &[Part], width: usize, height: usize) -> Option<Vec<usize>> {
         let sizes = parts.iter().filter_map(|part| part.size);
         let chosen: usize = sizes.map(usize::from).sum();
         if chosen == 0 {
             return None;
         }
+        let needs = self.needs(parts, width, height);
         let is_needed = |part: &Part| {
             let mut panes = part.layout.panes().into_iter();
             panes.any(|pane| pane == Pane::Output || self.view.favored == Some(pane))
@@ -360,25 +369,25 @@ impl Sizes<'_> {
         }
         let used = heights.iter().chain(&least).sum();
         let mut room = height.checked_sub(used)?;
-        let mut take = |wanted: usize| {
-            let rows = room.min(wanted);
-            room -= rows;
-            rows
-        };
-        // What was not there when the sizes were chosen
+        // Then everything that automatic parts can use
         for (i, part) in parts.iter().enumerate() {
             if part.size.is_none() {
-                heights[i] += take(needs[i].most - needs[i].least);
+                let rows = room.min(needs[i].most - needs[i].least);
+                heights[i] += rows;
+                room -= rows;
             }
         }
-        // There may be more rows now than there were then
+        // There may be more rows for the others now than there were then
         let mut order: Vec<usize> = (0..parts.len()).collect();
         order.sort_by_key(|i| needs[*i].rank);
-        let mut more = height.saturating_sub(chosen);
+        let automatic = (0..parts.len()).filter(|i| parts[*i].size.is_none());
+        let automatic: usize = automatic.map(|i| heights[i]).sum();
+        let mut more = height.saturating_sub(chosen + automatic).min(room);
         for i in order {
             if parts[i].size == Some(0) && heights[i] == 0 && needs[i].least <= more {
-                heights[i] = take(needs[i].most.min(more));
+                heights[i] = needs[i].most.min(more);
                 more -= heights[i];
+                room -= heights[i];
             }
         }
 
