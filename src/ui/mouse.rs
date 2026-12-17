@@ -125,6 +125,7 @@ impl App {
                 layout.place(pane, spot.beside, spot.side);
                 self.rearrange(layout);
             }
+            Held::Line(..) if drag.has_moved => self.save_layout(),
             _ => {}
         }
     }

@@ -1,12 +1,15 @@
 //! What the panels show, what is selected in them, and how that moves.
 
+use serde::{Deserialize, Serialize};
+
 use super::context::Panel;
 use crate::arch::Arch;
 use crate::engine::Engine;
 use crate::session::Session;
 use crate::text::{Line, Target};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Pane {
     Registers,
     Stack,

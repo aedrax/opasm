@@ -1,10 +1,16 @@
 //! How the panels are arranged: rows and columns, which may hold each other.
 
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::Path;
+
 use ratatui::layout::Rect;
+use serde::{Deserialize, Serialize};
 
 use super::select::Pane;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Axis {
     /// One below the other.
     Down,
@@ -48,14 +54,15 @@ impl Side {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Layout {
     Pane(Pane),
     /// At least two parts. None of them is split along the same axis.
     Split(Axis, Vec<Part>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Part {
     pub layout: Layout,
     /// The rows or columns it had when the user last changed the sizes next to each
@@ -388,6 +395,29 @@ impl Layout {
             _ => Split(*axis, tidied),
         };
     }
+
+    /// Read a layout from a file, if there is one.
+    pub fn load(path: &Path) -> io::Result<Option<Self>> {
+        let text = match fs::read(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            result => result?,
+        };
+        let mut layout: Self = serde_json::from_slice(&text)?;
+        let panes = layout.panes();
+        if panes.len() != Pane::ALL.len() || !Pane::ALL.iter().all(|pane| panes.contains(pane)) {
+            let text = "every panel has to be there once";
+            return Err(io::Error::new(ErrorKind::InvalidData, text));
+        }
+        layout.tidy();
+        Ok(Some(layout))
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        fs::write(path, serde_json::to_vec(self)?)
+    }
 }
 
 /// What is between two parts of a row or column.
@@ -572,6 +602,47 @@ mod tests {
         assert_eq!(own.next(), Layout::default());
     }
 
+    #[test]
+    fn layouts_can_be_saved() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("new/layout.json");
+        assert_eq!(Layout::load(&path).unwrap(), None);
+        let mut layout = Layout::default().next();
+        choose(&mut layout, Code, Registers, &[(Code, 70), (Registers, 0)]);
+        layout.save(&path).unwrap();
+        assert_eq!(Layout::load(&path).unwrap(), Some(layout));
+
+        // Whatever is in the file
+        let pane = |name: &str| format!(r#"{{"layout":{{"pane":"{name}"}},"size":null}}"#);
+        let names = ["registers", "stack", "code", "watch", "output"].map(pane);
+        let column = |parts: &[String]| format!(r#"{{"split":["down",[{}]]}}"#, parts.join(","));
+        let wrapped = format!(r#"{{"layout":{},"size":65535}}"#, column(&names[..4]));
+        fs::write(&path, column(&[wrapped, names[4].clone()])).unwrap();
+        let sizes = "(R16383/S16384/C16384/W16384/O)";
+        assert_eq!(text(&Layout::load(&path).unwrap().unwrap()), sizes);
+        let twice = [&names[..], &names[..1]].concat();
+        let big = column(&names).replacen("null", "65536", 1);
+        let negative = column(&names).replacen("null", "-1", 1);
+        let deep = "[".repeat(100_000);
+        for wrong in [
+            "",
+            "{}",
+            "null",
+            "\u{0}",
+            &column(&[]),
+            &column(&names[..4]),
+            &column(&twice),
+            &column(&names).replace("stack", "stacks"),
+            &big,
+            &negative,
+            &deep,
+        ] {
+            fs::write(&path, wrong).unwrap();
+            assert!(Layout::load(&path).is_err(), "{wrong:.100}");
+        }
+        assert!(Layout::load(folder.path()).is_err());
+    }
+
     fn is_tidy(layout: &Layout) -> bool {
         match layout {
             Layout::Pane(_) => true,
@@ -615,6 +686,8 @@ mod tests {
                 panes.sort_by_key(|pane| Pane::ALL.iter().position(|other| other == pane));
                 prop_assert_eq!(panes, Pane::ALL);
                 prop_assert!(is_tidy(&layout), "{}", text(&layout));
+                let saved = serde_json::to_vec(&layout).unwrap();
+                prop_assert_eq!(serde_json::from_slice::<Layout>(&saved).unwrap(), layout.clone());
             }
         }
     }

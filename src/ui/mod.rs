@@ -11,8 +11,9 @@ mod theme;
 
 use std::collections::VecDeque;
 use std::io::{self, stdout};
-use std::iter;
+use std::path::PathBuf;
 use std::time::Duration;
+use std::{env, iter};
 
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
@@ -57,6 +58,9 @@ pub fn run(session: Session) -> io::Result<()> {
     let mut terminal = ratatui::init();
     let result = execute!(stdout(), EnableBracketedPaste, MOUSE_ON).and_then(|()| {
         let mut app = App::new(session);
+        if let Some(path) = layout_file() {
+            app.remember_layout(path);
+        }
         while !app.is_done() {
             terminal.draw(|frame| app.draw(frame))?;
             app.wait()?;
@@ -66,6 +70,15 @@ pub fn run(session: Session) -> io::Result<()> {
     let _ = execute!(stdout(), MOUSE_OFF, DisableBracketedPaste);
     ratatui::restore();
     result
+}
+
+/// Where the layout is kept from one session to the next.
+fn layout_file() -> Option<PathBuf> {
+    let folder = env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+    let folder = folder.filter(|folder| folder.is_absolute());
+    let folder = folder.or_else(|| Some(env::home_dir()?.join(".local/state")))?;
+    let path = folder.join("opasm/layout.json");
+    path.is_absolute().then_some(path)
 }
 
 pub struct App {
@@ -85,6 +98,8 @@ pub struct App {
     repeat: Option<String>,
     view: View,
     layout: Layout,
+    /// The file to keep it in, if any.
+    layout_file: Option<PathBuf>,
     /// The layout was just changed.
     is_rearranged: bool,
     /// The terminal is too narrow for the layout, so it looks different.
@@ -115,6 +130,7 @@ impl App {
             repeat: None,
             view: View::default(),
             layout: Layout::default(),
+            layout_file: None,
             is_rearranged: false,
             is_stacked: false,
             zoomed: None,
@@ -136,6 +152,29 @@ impl App {
             "Click something in the panels or press Tab to look around and change it.",
         ));
         app
+    }
+
+    /// Use the layout from a file, and keep it there from now on.
+    pub fn remember_layout(&mut self, path: PathBuf) {
+        match Layout::load(&path) {
+            Ok(Some(layout)) => self.rearrange(layout),
+            Ok(None) => {}
+            Err(error) => {
+                let path = path.display();
+                self.warn(format!("Cannot read the layout from '{path}': {error}"));
+            }
+        }
+        self.layout_file = Some(path);
+    }
+
+    fn save_layout(&mut self) {
+        if let Some(path) = &self.layout_file
+            && let Err(error) = self.layout.save(path)
+        {
+            let text = format!("Cannot save the layout to '{}': {error}", path.display());
+            self.layout_file = None; // Saying so once is enough
+            self.warn(text);
+        }
     }
 
     pub fn is_done(&self) -> bool {
@@ -382,6 +421,7 @@ impl App {
         self.layout = layout;
         self.zoomed = None;
         self.is_rearranged = true;
+        self.save_layout();
     }
 
     /// Give the selection the room it needs, even after long output.

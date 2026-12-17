@@ -105,6 +105,7 @@ impl App {
         {
             self.layout = resize.moved(by);
             self.view.reveal = true;
+            self.save_layout();
         }
     }
 }

@@ -1482,6 +1482,92 @@ fn panels_without_room_stay_away_until_there_is_some() {
 }
 
 #[test]
+fn the_layout_is_remembered() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("opasm/layout.json");
+    let start = || {
+        let mut screen = Screen::new(session("x64"), 140, 50);
+        screen.app.remember_layout(path.clone());
+        screen
+    };
+    let mut screen = start();
+    let usual = screen.text();
+    assert!(!path.exists()); // Nothing has changed
+
+    // Moved with the mouse, and resized with the mouse and keys
+    screen.drag("stack", 135, 3);
+    screen.drop(135, 3);
+    assert_eq!(start().text(), screen.text());
+    let border = screen.border();
+    screen.pull((border, 3), (border + 9, 3));
+    assert_ne!(start().border(), border + 9); // Not until it is released
+    screen.drop(border + 9, 3);
+    assert_eq!(start().text(), screen.text());
+    screen.tap(KeyCode::Tab, 1);
+    screen.tap(KeyCode::Char('>'), 1);
+    screen.tap(KeyCode::Esc, 1);
+    assert_eq!(screen.border(), border + 11);
+    assert_eq!(start().text(), screen.text());
+
+    // A panel that is zoomed or being moved is not part of it
+    screen.tap(KeyCode::F(4), 1);
+    assert_eq!(start().text(), {
+        screen.tap(KeyCode::F(4), 1);
+        screen.text()
+    });
+    screen.drag("output", 70, 20);
+    assert_eq!(start().border(), border + 11);
+
+    // A terminal that is too narrow says so, and leaves it as it is
+    let mut narrow = Screen::new(session("x64"), 50, 60);
+    narrow.app.remember_layout(path.clone());
+    narrow.buffer();
+    assert!(narrow.text().contains("warning: Too narrow"));
+    assert_eq!(start().border(), border + 11);
+
+    // Back to the usual one
+    let mut screen = start();
+    screen.tap(KeyCode::F(3), 2);
+    assert_eq!(screen.text(), usual);
+    assert_eq!(start().text(), usual);
+}
+
+#[test]
+fn problems_with_the_layout_file_are_only_warnings() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("layout.json");
+    std::fs::write(&path, "{\"split\":").unwrap();
+    let mut screen = Screen::new(session("x64"), 140, 50);
+    screen.app.remember_layout(path.clone());
+    assert!(
+        screen
+            .text()
+            .contains("warning: Cannot read the layout from '")
+    );
+    assert_eq!(screen.titles().len(), 4);
+    screen.press(KeyCode::F(3));
+    let mut next = Screen::new(session("x64"), 140, 50);
+    next.app.remember_layout(path);
+    assert!(!next.text().contains("warning"));
+    assert_eq!(next.titles(), screen.titles());
+
+    // A file in place of a folder
+    let file = folder.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    let mut screen = Screen::new(session("x64"), 200, 50);
+    screen.app.remember_layout(file.join("layout.json"));
+    screen.tap(KeyCode::F(3), 3);
+    let text = screen.text();
+    assert_eq!(
+        text.matches("warning: Cannot save the layout to '").count(),
+        1,
+        "{text}"
+    );
+    screen.enter("mov rax, 5");
+    assert_eq!(screen.reg("rax"), 5);
+}
+
+#[test]
 fn a_panel_can_be_zoomed() {
     let mut x64 = session("x64");
     common::place(&mut x64, &["nop"; 60]);
