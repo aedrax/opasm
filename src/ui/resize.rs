@@ -15,17 +15,15 @@ pub struct Resize {
     /// The same with the current sizes.
     layout: Layout,
     divider: Divider,
-    /// How far the line can go up or left.
-    back: i32,
-    /// How far it can go down or right.
-    ahead: i32,
+    /// The rows or columns that each part of the row or column can give to others.
+    spare: Vec<u16>,
 }
 
 impl Resize {
     /// The layout once the first part has grown by this much.
     pub fn moved(&self, by: i32) -> Layout {
         let mut layout = self.layout.clone();
-        layout.resize(&self.divider, by.clamp(-self.back, self.ahead));
+        layout.resize(&self.divider, by, &self.spare);
         layout
     }
 }
@@ -48,19 +46,19 @@ impl App {
         if found != axis || axis == Axis::Across && parts.iter().any(is_empty) {
             return None;
         }
-        let spare = |i: usize| {
+        let spare = |part: &Part| {
             let visible = match self.hidden() {
-                Some(hidden) => parts[i].layout.without(hidden),
-                None => parts[i].layout.clone(),
+                Some(hidden) => part.layout.without(hidden),
+                None => part.layout.clone(),
             };
             let least = match axis {
                 Axis::Down => least_height(&visible),
                 Axis::Across => least_width(&self.session, &visible, false),
             };
-            let size = self.size_of(&parts[i], axis).unwrap_or(0);
-            i32::from(size).saturating_sub(least as i32).max(0)
+            let size = self.size_of(part, axis).unwrap_or(0);
+            size.saturating_sub(least as u16)
         };
-        let (back, ahead) = (spare(divider.one), spare(divider.other));
+        let spare = parts.iter().map(spare).collect();
         // Some panels go on having the size of what they show, if they do so now and are
         // not next to the line
         let choose = |free: &[Pane]| {
@@ -89,9 +87,8 @@ impl App {
         Some(Resize {
             axis,
             before: self.layout.clone(),
-            back,
-            ahead,
             divider,
+            spare,
             layout,
         })
     }
@@ -129,7 +126,9 @@ impl App {
         if let Some(other) = self.layout.closest(pane, axis, is_there)
             && let Some(resize) = self.resize_between(axis, pane, other)
         {
-            self.layout = resize.moved(by);
+            // Other panels are only pushed to make this one larger
+            let spare = resize.spare[resize.divider.one];
+            self.layout = resize.moved(by.max(-i32::from(spare)));
             self.view.reveal = true;
             self.save_layout();
         }

@@ -1323,7 +1323,7 @@ fn lines_below_each_other_can_be_dragged() {
     screen.pull((10, code), (10, 0));
     assert_eq!(rows(&mut screen), [0, stack, stack + 2, output - 3]);
     screen.mouse(MouseEventKind::Drag(MouseButton::Left), 10, 49);
-    assert_eq!(rows(&mut screen), [0, stack, output - 5, output - 3]);
+    assert_eq!(rows(&mut screen), [0, stack, 49 - 3 - 2, 49 - 3]);
 
     // Esc puts it back
     screen.press(KeyCode::Esc);
@@ -1361,6 +1361,62 @@ fn lines_below_each_other_can_be_dragged() {
     screen.pull((10, 0), (50, code + 1));
     assert!(screen.text().contains("registers goes above code"));
     screen.press(KeyCode::Esc);
+}
+
+#[test]
+fn a_line_pushes_the_panels_that_have_nothing_left_to_give() {
+    let mut screen = Screen::new(session("x64"), 100, 50);
+    screen.enter("watch $rsp");
+    let names = ["stack", "code:x64", "watch", "output"];
+    let rows = |screen: &mut Screen| names.map(|name| screen.row_of(name));
+    let [stack, code, watch, output] = rows(&mut screen);
+    assert_eq!(output, watch + 2);
+
+    // There is only one row of watched memory, so the code gives some
+    screen.pull((10, output), (10, output - 4));
+    assert_eq!(rows(&mut screen), [stack, code, watch - 4, output - 4]);
+    assert!(screen.text().contains("0x00007fff00080000  00 00"));
+    // Then the stack, but not the registers, which show no more than they need
+    screen.mouse(MouseEventKind::Drag(MouseButton::Left), 10, 0);
+    let pushed = [stack, stack + 2, stack + 4, stack + 6];
+    assert_eq!(rows(&mut screen), pushed);
+    assert!(!screen.text().contains("more below"));
+    // They all return when the line does
+    screen.mouse(MouseEventKind::Drag(MouseButton::Left), 10, output);
+    assert_eq!(rows(&mut screen), [stack, code, watch, output]);
+    screen.drop(10, output);
+
+    // In the other direction too
+    screen.pull((10, code), (10, 49));
+    assert_eq!(rows(&mut screen), [stack, 49 - 3 - 4, 49 - 3 - 2, 49 - 3]);
+    screen.press(KeyCode::Esc);
+    assert_eq!(rows(&mut screen), [stack, code, watch, output]);
+
+    // With keys, the current panel grows at the cost of the output, but does not push
+    // when it has nothing left to give itself
+    screen.tap(KeyCode::BackTab, 2);
+    assert!(screen.selected().starts_with("0x0000000000400000"));
+    screen.tap(KeyCode::Char('+'), 3);
+    assert_eq!(rows(&mut screen), [stack, code, watch + 3, output + 3]);
+    screen.tap(KeyCode::Char('-'), 40);
+    assert_eq!(rows(&mut screen), [stack, code, code + 2, output + 3]);
+
+    // Columns do the same
+    let mut screen = Screen::new(session("x64"), 200, 50);
+    screen.drag("stack", 190, 3);
+    screen.drop(190, 3);
+    screen.drag("code:x64", 190, 3);
+    screen.drop(190, 3);
+    assert_eq!(screen.titles()[0], ["registers:x64", "stack", "code:x64"]);
+    let top = screen.rows()[0].clone();
+    let last = top.chars().count() - top.chars().rev().position(|c| c == '│').unwrap() - 1;
+    screen.pull((last, 3), (0, 3));
+    screen.drop(0, 3);
+    let widths: Vec<_> = screen.rows()[0]
+        .split('│')
+        .map(|part| part.chars().count())
+        .collect();
+    assert_eq!(widths, [24, 38, 200 - 24 - 38 - 2]);
 }
 
 #[test]

@@ -193,13 +193,31 @@ impl Layout {
         }
     }
 
-    /// Make one part larger and the other one smaller by this much.
-    pub fn resize(&mut self, divider: &Divider, by: i32) {
-        if let Split(_, parts) = self.at(&divider.path) {
-            for (i, by) in [(divider.one, by), (divider.other, -by)] {
-                let size = &mut parts[i].size;
-                *size = size.map(|size| (i32::from(size) + by).clamp(0, u16::MAX.into()) as u16);
+    /// Make the first part larger and the other one smaller by this much, or the
+    /// reverse. Once that has nothing to spare, the next one further along gives some.
+    pub fn resize(&mut self, divider: &Divider, by: i32, spare: &[u16]) {
+        let Split(_, parts) = self.at(&divider.path) else {
+            return;
+        };
+        let (grows, gives) = match by {
+            0.. => (divider.one, divider.other),
+            _ => (divider.other, divider.one),
+        };
+        let further: Vec<usize> = match gives > grows {
+            true => (gives..parts.len()).collect(),
+            false => (0..=gives).rev().collect(),
+        };
+        let wanted = by.unsigned_abs().min(u16::MAX.into()) as u16;
+        let mut left = wanted;
+        for i in further {
+            if let Some(size) = &mut parts[i].size {
+                let given = left.min(spare[i]).min(*size);
+                *size -= given;
+                left -= given;
             }
+        }
+        if let Some(size) = &mut parts[grows].size {
+            *size = size.saturating_add(wanted - left);
         }
     }
 
@@ -671,7 +689,7 @@ mod tests {
                         if let Some(divider) = layout.between(pane, other) {
                             let width = |part: &Part| size.checked_sub(part.layout.panes().len() as u16);
                             layout.choose_sizes(&divider, width);
-                            layout.resize(&divider, i32::from(size) / 2);
+                            layout.resize(&divider, i32::from(size) / 2, &[size; 5]);
                         }
                     }
                     3 => {
