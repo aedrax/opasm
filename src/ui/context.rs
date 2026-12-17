@@ -774,6 +774,10 @@ fn code(session: &Session, view: &mut View, width: usize, rows: usize) -> Vec<Li
     }
 
     let mut lines = view::code(session, &instructions, width);
+    if lines.iter().any(|line| line.width() > width) {
+        // Instructions matter more than their bytes, which are left out without any room
+        lines = view::code(session, &instructions, 0);
+    }
     if instructions.is_empty() {
         let text = format!("   {}  no instruction here", view::word(engine, ip));
         return vec![Line::new(Style::Dim, text)];

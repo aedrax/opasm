@@ -887,6 +887,40 @@ fn code_scrolls_the_same_way_up_and_down() {
 }
 
 #[test]
+fn bytes_never_hide_a_part_of_an_instruction() {
+    let mut machine = session("x64");
+    let lines = ["xor rcx, rcx", "mov rax, 0x1122334455667788"];
+    common::place(&mut machine, &lines);
+    let mut screen = Screen::new(machine, 100, 50);
+    assert!(
+        screen
+            .text()
+            .contains("  48 31 c9                       xor rcx, rcx")
+    );
+    for width in 60..100 {
+        screen.resize(width, 50);
+        let text = screen.text();
+        assert!(text.contains("  xor rcx, rcx\n"), "{width}\n{text}");
+        assert!(
+            text.contains("  movabs rax, 0x1122334455667788\n"),
+            "{width}\n{text}"
+        );
+        // Either all of them or none
+        let has_bytes = width >= 3 + 18 + 3 + 30 + 30;
+        assert_eq!(text.contains("  48 31 c9 "), has_bytes, "{width}\n{text}");
+    }
+
+    // They come back once the long one is out of sight, and a list in the output has them
+    // anyway, because it continues on the next row
+    screen.resize(70, 50);
+    screen.enter("disasm 0x400000 2");
+    assert!(screen.text().contains("48 31 c9"));
+    screen.enter("reset");
+    screen.enter("xor rcx, rcx");
+    assert!(screen.text().contains("  48 31 c9  xor rcx, rcx"));
+}
+
+#[test]
 fn watched_bytes_can_be_changed() {
     let mut screen = Screen::new(session("arm64"), 80, 60);
     screen.enter("watch $sp 12");
