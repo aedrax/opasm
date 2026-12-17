@@ -214,6 +214,15 @@ With the mouse, click left of the address instead.
 2. Use the arrow keys or the mouse wheel to see more memory.
 3. Press Home to return to `$rsp`, and Esc or any letter to return to the prompt.
 
+## Demo 7: Arranging the panels
+
+This needs a terminal with at least 110 columns. In a narrower one, columns that don't fit go below each other.
+
+1. Drag the title of the stack panel to the right end of the register panel. They are now side by side.
+2. Press Tab until the code panel is selected, and then F4. It fills the screen, apart from a little output. Press F4 again to go back.
+3. Press Shift+Right. The code panel joins the row above it, as the third column. Once more, and it takes up the whole right side of the screen.
+4. Press F3 to return to the first layout, and again to see the other ready-made ones.
+
 ## Tips
 
 - **Large Terminal**: Registers get fewer columns, which leaves room to show what they point to
