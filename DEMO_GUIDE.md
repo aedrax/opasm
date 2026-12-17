@@ -6,6 +6,7 @@ This guide demonstrates how to load and use assembly files and binary blobs in O
 
 1. **`demo.asm`** - Assembly source code file
 2. **`demo.bin`** - A small program in raw machine code
+3. **`strlen.asm`** - A loop that counts the letters of a word, as in the recording in the [README](README.md)
 
 ## Demo 1: Loading Assembly File
 
@@ -36,7 +37,13 @@ Stepped one instruction
 # Continue stepping. F7 does the same, and so does Enter on an empty line
 opasm:x64 ➤ step
 opasm:x64 ➤ step
+```
 
+After three steps, `mov rcx, 0x2222` has just run and `add rax, rbx` is next:
+
+![Registers, stack, code and output after three steps. $rcx and $rip are red, and an arrow marks add rax, rbx](assets/readme/demo-asm.png)
+
+```bash
 # Or run multiple instructions
 opasm:x64 ➤ run 5
 ```
@@ -190,6 +197,21 @@ opasm:x64 ➤ set_reg rflags 0x40
 
 Clicking `ZERO` in the register panel twice switches the flag back off.
 
+Switching it on can end a loop early:
+
+```bash
+opasm:x64 ➤ reset
+opasm:x64 ➤ load_asm strlen.asm
+opasm:x64 ➤ bp 0x400018
+opasm:x64 ➤ run
+# jne 0x400011 is next, and is TAKEN [Reason: !Z]
+
+# Click zero twice, or
+opasm:x64 ➤ set_reg rflags 0x42
+opasm:x64 ➤ step
+# $rip is now after the loop
+```
+
 ## Demo 6: Looking around in the panels
 
 ```bash
@@ -217,6 +239,12 @@ With the mouse, click left of the address instead.
 ## Demo 7: Arranging the panels
 
 This needs a terminal with at least 110 columns. In a narrower one, columns that don't fit go below each other.
+
+A similar arrangement, made with the mouse:
+
+![The stack panel is dragged next to the code panel, panels are resized and zoomed, and F3 goes through the ready-made layouts](assets/readme/panels.gif)
+
+To try it yourself:
 
 1. Drag the stack panel by the name in its title to the right end of the register panel. They are now side by side.
 2. Press Tab until the code panel is selected, and then F4. It fills the screen, apart from a little output. Press F4 again to go back.

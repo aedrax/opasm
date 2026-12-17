@@ -1,8 +1,14 @@
 # OpAsm
 
-![possum](https://github.com/user-attachments/assets/08428fb0-c8f0-4ff6-a253-abd5913b9647)
+<img src="https://github.com/user-attachments/assets/08428fb0-c8f0-4ff6-a253-abd5913b9647" width="200" alt="An opossum curled into a loop">
 
-An interactive assembly REPL built on Unicorn, Capstone, and Keystone, with a full-screen terminal interface that looks like [GEF](https://github.com/hugsy/gef). Type instructions, watch them execute, see registers change. Supports x86, x64, ARM, ARM64, MIPS32, MIPS64, PPC32, and PPC64.
+An interactive assembly REPL built on Unicorn, Capstone, and Keystone, with a full-screen terminal interface. Type instructions, watch them execute, see registers change. Supports x86, x64, ARM, ARM64, MIPS32, MIPS64, PPC32, and PPC64.
+
+<p align="center">
+  <img src="assets/readme/demo.gif" width="100%" alt="opasm runs mov rbx, 0x2a and the changed register turns red. Then it loads a small program, steps through it and stops at a breakpoint on a jump. Clicking the zero flag changes the prediction next to the jump from TAKEN to NOT taken, and the next step leaves the loop.">
+</p>
+
+You type assembly. It runs. You see what happened.
 
 ## Install
 
@@ -23,31 +29,6 @@ opasm
 Or from a clone, `cargo run --release`. Windows is not supported.
 
 ## What it does
-
-You type assembly. It runs. You see what happened.
-
-```
-───────────────────────────────────────────────────────────── registers:x64 ────
-$rax: 0x0000000000002345  $rsp: 0x00007fff0007fff0  $r11: 0x0000000000000000
-$rbx: 0x0000000000002222  $rbp: 0x0000000000000000  $r12: 0x0000000000000000
-$rcx: 0x0000000000000000  $rip: 0x0000000000400013  $r13: 0x0000000000000000
-$rdx: 0x0000000000000000  $r8 : 0x0000000000000000  $r14: 0x0000000000000000
-$rsi: 0x0000000000000000  $r9 : 0x0000000000000000  $r15: 0x0000000000000000
-$rdi: 0x0000000000000000  $r10: 0x0000000000000000
-$rflags: 0x46 [carry PARITY adjust ZERO sign trap interrupt direction overflow]
-───────────────────────────────────────────────────────────────────── stack ────
-0x00007fff0007fff0│+0x0000: 0x00007fff0007fff8 → 0x0000000000002345  ← $rsp
-0x00007fff0007fff8│+0x0008: 0x0000000000002345
-────────────────────────────────────────────────────────────────── code:x64 ────
-   0x000000000040000f  54        push rsp
-   0x0000000000400010  48 31 c9  xor rcx, rcx
- → 0x0000000000400013  74 2b     je 0x400040   TAKEN [Reason: Z]
-──────────────────────────────────────────────────────────────────── output ────
-➤ xor rcx, rcx
-Executed: xor rcx, rcx
-opasm:x64 ➤
-F1 help  F2 break  F3 layout  F4 zoom  F7 step  F9 run  Tab panels  Ctrl+D quit
-```
 
 If it's not a command, it's treated as an instruction.
 
@@ -99,6 +80,10 @@ Pasting several lines runs each of them.
 A new value can be any expression, such as `$rsp + 0x10`. The code panel also returns to the instruction pointer by itself when that moves. The stack panel stays where you put it, so you can watch other memory while stepping.
 
 ### Arranging the panels
+
+<p align="center">
+  <img src="assets/readme/panels.gif" width="100%" alt="The stack panel is dragged next to the code panel, the lines between panels are dragged to resize them, the code panel is zoomed and back, and F3 goes through the ready-made layouts.">
+</p>
 
 Drag a panel by the name in its title, and the part of the screen where it will go lights up. Near the left or right end of another panel it goes beside that one, otherwise above or below it. At the very edge of the screen it goes beside all the others. Esc cancels.
 
