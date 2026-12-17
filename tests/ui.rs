@@ -498,7 +498,7 @@ fn every_register_and_flag_can_be_changed_with_the_mouse() {
                 let changes = machine.registers.iter().zip(before.iter().zip(&after));
                 for (other, _) in changes.filter(|(_, (a, b))| a != b) {
                     assert!(
-                        other.name == register.name || !other.in_panel || arch == "arm",
+                        other.name == register.name || !other.in_panel,
                         "{arch}: {name} changed {}",
                         other.name
                     );
@@ -778,6 +778,14 @@ fn breakpoints_can_be_toggled_anywhere_in_the_code() {
     assert_eq!(screen.breakpoints(), [0x400014]);
     screen.click(column + 30, row + 1);
     assert_eq!(screen.breakpoints(), [0x400011, 0x400014]);
+
+    // Away with the wheel, and back with a click on the title
+    screen.mouse(MouseEventKind::ScrollDown, column, row);
+    assert!(!screen.text().contains("→ 0x0000000000400000"));
+    screen.click_on("code:x64 [back to $rip]");
+    assert!(screen.selected().starts_with("0x0000000000400000"));
+    assert!(screen.text().contains(" code:x64 ────"));
+    screen.mouse(MouseEventKind::ScrollDown, column, row);
 
     // The panel goes back to the program when that goes on
     screen.tap(KeyCode::F(7), 1);
