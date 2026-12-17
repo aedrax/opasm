@@ -1,0 +1,181 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The oldest macOS that Rust supports on Apple Silicon. Also for the C and C++ parts.
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04 for its old glibc, so that it also runs on distributions from 2022
+          - name: linux-x86_64
+            runner: ubuntu-22.04
+          - name: windows-x64
+            runner: windows-latest
+          # Joined into one program below
+          - name: macos-arm64
+            runner: macos-latest
+          - name: macos-x86_64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install libclang
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        run: |
+          package=opasm-${{ matrix.name }}
+          mkdir "$package"
+          cp LICENSE.md "$package"
+          case $RUNNER_OS in
+            Linux)
+              cp target/release/opasm "$package"
+              strip "$package/opasm"
+              .github/smoke-test.sh "$package/opasm"
+              tar -czf "$package.tar.gz" "$package"
+              ;;
+            Windows)
+              cp target/release/opasm.exe "$package"
+              .github/smoke-test.sh "$package/opasm.exe"
+              7z a "$package.zip" "$package"
+              ;;
+            macOS)
+              strip target/release/opasm
+              # With the restrictions that the signed program will have
+              codesign --force --sign - --options runtime \
+                --entitlements assets/macos/entitlements.plist target/release/opasm
+              .github/smoke-test.sh target/release/opasm
+              mv target/release/opasm "$package"
+              ;;
+          esac
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            opasm-${{ matrix.name }}.*
+            opasm-macos-*/opasm
+          if-no-files-found: error
+
+  macos:
+    name: Sign (macos-universal)
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: macos-*
+          path: built
+
+      - name: Join, sign and package
+        env:
+          # Optional. With these secrets set the program is signed with a Developer ID
+          # and notarized, so it starts without a Gatekeeper prompt; without them it is
+          # ad-hoc signed.
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          package=opasm-macos-universal
+          mkdir "$package"
+          cp LICENSE.md "$package"
+          find built -type f -name opasm -exec lipo -create -output "$package/opasm" {} +
+          lipo "$package/opasm" -verify_arch arm64 x86_64
+          chmod +x "$package/opasm"
+
+          identity=-
+          timestamp=--timestamp=none
+          if [[ -n $MACOS_CERTIFICATE ]]; then
+            : "${MACOS_NOTARY_KEY:?the notary secrets must be set with the certificate}"
+            keychain=$RUNNER_TEMP/signing.keychain-db
+            keychain_password=$(openssl rand -base64 24)
+            security create-keychain -p "$keychain_password" "$keychain"
+            security set-keychain-settings -lut 21600 "$keychain"
+            security unlock-keychain -p "$keychain_password" "$keychain"
+            echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -k "$keychain" \
+              -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: \
+              -k "$keychain_password" "$keychain" > /dev/null
+            security list-keychains -d user -s "$keychain" login.keychain
+            identity="Developer ID Application"
+            timestamp=--timestamp
+          fi
+          codesign --force --sign "$identity" "$timestamp" --options runtime \
+            --entitlements assets/macos/entitlements.plist "$package/opasm"
+          codesign --verify --strict --verbose=2 "$package/opasm"
+          .github/smoke-test.sh "$package/opasm"
+          ditto -c -k --keepParent "$package" "$package.zip"
+
+          # Apple's approval can only be attached to apps, disk images and installers.
+          # For a plain program macOS looks it up when it first runs.
+          if [[ $identity != - ]]; then
+            echo "$MACOS_NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+            notary=(--key "$RUNNER_TEMP/notary.p8" --key-id "$MACOS_NOTARY_KEY_ID"
+                    --issuer "$MACOS_NOTARY_ISSUER_ID")
+            xcrun notarytool submit "$package.zip" "${notary[@]}" --wait --timeout 1h \
+              --output-format json > notary.json
+            cat notary.json
+            if [[ $(plutil -extract status raw notary.json) != Accepted ]]; then
+              xcrun notarytool log "$(plutil -extract id raw notary.json)" "${notary[@]}"
+              exit 1
+            fi
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: universal
+          path: opasm-macos-universal.zip
+          if-no-files-found: error
+
+  release:
+    name: Create GitHub release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: built
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            built/*/opasm-linux-x86_64.tar.gz \
+            built/*/opasm-windows-x64.zip \
+            built/*/opasm-macos-universal.zip
