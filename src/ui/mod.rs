@@ -2,6 +2,7 @@
 
 mod context;
 mod edit;
+mod input;
 mod layout;
 mod mouse;
 mod prompt;
@@ -10,7 +11,7 @@ mod select;
 mod theme;
 
 use std::collections::VecDeque;
-use std::io::{self, stdout};
+use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 use std::{env, iter};
@@ -18,12 +19,7 @@ use std::{env, iter};
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 use ratatui::Frame;
-use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers,
-};
-use ratatui::crossterm::execute;
-use ratatui::crossterm::style::Print;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Text;
 use ratatui::widgets::{Clear, Paragraph};
@@ -42,21 +38,17 @@ use select::{Pane, View};
 const MAX_LOG: usize = 10_000;
 /// How long to execute between looking at the keyboard.
 const SLICE: Duration = Duration::from_millis(30);
-/// Report clicks, dragging and the wheel. What crossterm offers also reports every
-/// movement.
-const MOUSE_ON: Print<&str> = Print("\x1b[?1000h\x1b[?1002h\x1b[?1006h");
-const MOUSE_OFF: Print<&str> = Print("\x1b[?1006l\x1b[?1002l\x1b[?1000l");
 
 /// Take over the terminal until the user quits.
 pub fn run(session: Session) -> io::Result<()> {
     // Runs after the one that ratatui adds, which restores everything else
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(stdout(), MOUSE_OFF, DisableBracketedPaste);
+        input::stop();
         report(info);
     }));
     let mut terminal = ratatui::init();
-    let result = execute!(stdout(), EnableBracketedPaste, MOUSE_ON).and_then(|()| {
+    let result = input::start().and_then(|()| {
         let mut app = App::new(session);
         if let Some(path) = layout_file() {
             app.remember_layout(path);
@@ -67,7 +59,7 @@ pub fn run(session: Session) -> io::Result<()> {
         }
         Ok(())
     });
-    let _ = execute!(stdout(), MOUSE_OFF, DisableBracketedPaste);
+    input::stop();
     ratatui::restore();
     result
 }
@@ -196,13 +188,13 @@ impl App {
     fn wait(&mut self) -> io::Result<()> {
         if self.status == Status::Busy {
             while event::poll(Duration::ZERO)? {
-                self.handle(event::read()?);
+                self.handle(input::read()?);
             }
             self.work(SLICE);
         } else if let Some(event) = self.queue.pop_front() {
             self.handle(event);
         } else {
-            self.handle(event::read()?);
+            self.handle(input::read()?);
         }
         Ok(())
     }

@@ -1,6 +1,6 @@
 //! The line being typed: editing, history and completion.
 
-use std::path::Path;
+use std::path::{Path, is_separator};
 
 use ratatui::crossterm::event::Event;
 use tui_input::backend::crossterm::EventHandler;
@@ -148,7 +148,7 @@ fn register_names(arch: &Arch) -> Vec<String> {
 
 /// Everything in the folder that a path is about.
 fn files(typed: &str) -> Vec<String> {
-    let folder = typed.rfind('/').map_or("", |i| &typed[..=i]);
+    let folder = typed.rfind(is_separator).map_or("", |i| &typed[..=i]);
     let path = if folder.is_empty() { "." } else { folder };
     let entries = Path::new(path).read_dir().into_iter().flatten().flatten();
     let names = entries.map(|entry| {
