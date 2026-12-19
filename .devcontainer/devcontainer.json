@@ -1,0 +1,10 @@
+{
+  "name": "opasm",
+  "build": { "dockerfile": "Dockerfile" },
+  "postCreateCommand": "cargo build",
+  "customizations": {
+    "vscode": {
+      "extensions": ["rust-lang.rust-analyzer"]
+    }
+  }
+}
