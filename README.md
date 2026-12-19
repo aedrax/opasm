@@ -16,9 +16,11 @@ Download, unpack, and run `opasm` in a terminal:
 - [Linux x86-64](https://github.com/aedrax/opasm/releases/latest/download/opasm-linux-x86_64.tar.gz) (glibc 2.34+, e.g. Ubuntu 22.04, Debian 12)
 - [Windows 10+ x64](https://github.com/aedrax/opasm/releases/latest/download/opasm-windows-x64.zip)
 
-Or build from source with [Rust](https://rustup.rs) 1.88+, CMake, Python 3, a C++ compiler and libclang:
+Or build from source with [Rust](https://rustup.rs) 1.88+ and these tools:
 
 ```bash
+sudo apt install build-essential cmake python3 libclang-dev pkg-config    # Debian, Ubuntu
+xcode-select --install && brew install cmake pkg-config                   # macOS
 cargo install --git https://github.com/aedrax/opasm
 ```
 
